@@ -1,0 +1,6 @@
+{
+  "name": "Worms Zone Arena",
+  "description": "Ultra-smooth 2D snake and worm battle arena game optimized for 60fps on every phone and desktop. Grow your worm, collect potions and treasure, customize skins, and climb the leaderboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

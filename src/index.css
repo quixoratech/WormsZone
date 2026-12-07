@@ -1,0 +1,458 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: 'Nunito', system-ui, -apple-system, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+    overscroll-behavior: none;
+  }
+
+  .font-display {
+    font-family: 'Fredoka', 'Nunito', system-ui, sans-serif;
+  }
+}
+
+@layer components {
+  /* Glossy Worms Zone arcade buttons - GPU compositor friendly */
+  .wz-btn-green {
+    background: linear-gradient(180deg, #52e542 0%, #24c21c 48%, #109b0d 52%, #19a815 100%);
+    box-shadow:
+      inset 0 2px 0 rgba(255, 255, 255, 0.55),
+      inset 0 -3px 0 rgba(0, 80, 0, 0.45),
+      0 4px 10px rgba(0, 0, 0, 0.35);
+    border: 2.5px solid #d5f5d5;
+    transition: transform 110ms cubic-bezier(0.16, 1, 0.3, 1), filter 110ms ease;
+  }
+  .wz-btn-green:active {
+    transform: scale(0.95);
+    filter: brightness(0.95);
+  }
+
+  .wz-btn-battle {
+    background: linear-gradient(180deg, #4ae83a 0%, #1dbf16 50%, #098f09 53%, #11a311 100%);
+    box-shadow:
+      inset 0 3px 0 rgba(255, 255, 255, 0.48),
+      inset 0 -5px 0 rgba(0, 72, 0, 0.5),
+      0 6px 20px rgba(0, 0, 0, 0.45);
+    border: 4px solid #f7a616;
+    transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), filter 120ms ease;
+  }
+  .wz-btn-battle:hover {
+    filter: brightness(1.06);
+  }
+  .wz-btn-battle:active {
+    transform: scale(0.96);
+  }
+
+  .wz-btn-blue {
+    background: linear-gradient(180deg, #54a9ff 0%, #267ae0 50%, #1862bf 53%, #2374d6 100%);
+    box-shadow:
+      inset 0 2px 0 rgba(255, 255, 255, 0.5),
+      inset 0 -3px 0 rgba(8, 42, 100, 0.5),
+      0 3px 8px rgba(0, 0, 0, 0.32);
+    border: 2px solid #b9dcff;
+    transition: transform 110ms cubic-bezier(0.16, 1, 0.3, 1), filter 110ms ease;
+  }
+  .wz-btn-blue:active {
+    transform: scale(0.94);
+  }
+
+  .wz-btn-orange {
+    background: linear-gradient(180deg, #ffc43d 0%, #f59812 50%, #db7500 53%, #eb8a0b 100%);
+    box-shadow:
+      inset 0 2px 0 rgba(255, 255, 255, 0.55),
+      inset 0 -3px 0 rgba(120, 48, 0, 0.5),
+      0 3px 8px rgba(0, 0, 0, 0.35);
+    border: 2px solid #ffe7b8;
+    transition: transform 110ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .wz-btn-orange:active {
+    transform: scale(0.92);
+  }
+
+  .wz-btn-red {
+    background: linear-gradient(180deg, #ff6b78 0%, #e02d3c 50%, #b81a28 53%, #cf2332 100%);
+    box-shadow:
+      inset 0 2px 0 rgba(255, 255, 255, 0.45),
+      inset 0 -3px 0 rgba(88, 8, 16, 0.5),
+      0 3px 8px rgba(0, 0, 0, 0.32);
+    border: 2px solid #ffd0d4;
+    transition: transform 110ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .wz-btn-red:active {
+    transform: scale(0.94);
+  }
+
+  .wz-btn-gray {
+    background: linear-gradient(180deg, #b8c2d1 0%, #8b97ab 50%, #717d91 53%, #828ea3 100%);
+    box-shadow:
+      inset 0 2px 0 rgba(255, 255, 255, 0.45),
+      inset 0 -3px 0 rgba(35, 42, 56, 0.45),
+      0 3px 6px rgba(0, 0, 0, 0.28);
+    border: 2px solid #dde3ec;
+  }
+
+  .wz-icon-gold {
+    background: linear-gradient(180deg, #4aa0f7 0%, #1d6ed4 52%, #1355ad 100%);
+    border: 3px solid #f5a614;
+    box-shadow:
+      inset 0 2px 0 rgba(255, 255, 255, 0.5),
+      inset 0 -3px 0 rgba(9, 44, 102, 0.5),
+      0 4px 10px rgba(0, 0, 0, 0.4);
+    transition: transform 110ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .wz-icon-gold:active {
+    transform: scale(0.92);
+  }
+
+  .wz-tab-active {
+    background: linear-gradient(180deg, #5d98f2 0%, #447ad6 100%);
+    border-top: 2px solid #96c0ff;
+    border-left: 2px solid #7ab0ff;
+    border-right: 2px solid #7ab0ff;
+    color: #ffe838;
+  }
+
+  .wz-tab-inactive {
+    background: linear-gradient(180deg, #3c6ec7 0%, #2a53a3 100%);
+    border-top: 1.5px solid #6594e0;
+    border-left: 1.5px solid #5382cf;
+    border-right: 1.5px solid #5382cf;
+    color: #d6e4ff;
+  }
+
+  .wz-header-bg {
+    background-color: #1c2c84;
+    background-image:
+      radial-gradient(circle at 20% 0%, rgba(72, 118, 255, 0.25), transparent 55%),
+      radial-gradient(circle at 80% 0%, rgba(72, 118, 255, 0.2), transparent 50%);
+  }
+
+  .wz-diamond-bg {
+    background-color: #2956bd;
+    background-image:
+      linear-gradient(135deg, rgba(255, 255, 255, 0.045) 25%, transparent 25%),
+      linear-gradient(225deg, rgba(255, 255, 255, 0.045) 25%, transparent 25%),
+      linear-gradient(45deg, rgba(255, 255, 255, 0.045) 25%, transparent 25%),
+      linear-gradient(315deg, rgba(255, 255, 255, 0.045) 25%, transparent 25%);
+    background-position: 22px 0, 22px 0, 0 0, 0 0;
+    background-size: 44px 44px;
+    background-repeat: repeat;
+  }
+
+  .wz-text-stroke {
+    text-shadow:
+      0 2px 0 rgba(0, 0, 0, 0.55),
+      0 0 6px rgba(0, 0, 0, 0.25);
+  }
+
+  .wz-text-stroke-heavy {
+    text-shadow:
+      -1.5px -1.5px 0 rgba(0, 0, 0, 0.7),
+      1.5px -1.5px 0 rgba(0, 0, 0, 0.7),
+      -1.5px 1.5px 0 rgba(0, 0, 0, 0.7),
+      1.5px 1.5px 0 rgba(0, 0, 0, 0.7),
+      0 3px 0 rgba(0, 0, 0, 0.6);
+  }
+
+  /* Custom slim scrollbar with reliable Android touch scrolling */
+  .wz-scroll {
+    touch-action: pan-y pan-x;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(140, 184, 255, 0.55) rgba(10, 22, 66, 0.25);
+  }
+  .wz-scroll button,
+  .wz-scroll a,
+  .wz-scroll [role='button'] {
+    touch-action: pan-y pan-x;
+  }
+  .wz-scroll::-webkit-scrollbar {
+    height: 6px;
+    width: 6px;
+  }
+  .wz-scroll::-webkit-scrollbar-track {
+    background: rgba(10, 22, 66, 0.25);
+    border-radius: 999px;
+  }
+  .wz-scroll::-webkit-scrollbar-thumb {
+    background: rgba(140, 184, 255, 0.55);
+    border-radius: 999px;
+  }
+
+  /* Translucent dark-glass mobile joystick & boost visuals (zero backdrop-filter for Android 5+ 60fps) */
+  .wz-joy-glass {
+    background: radial-gradient(
+      circle at 50% 38%,
+      rgba(22, 42, 86, 0.42) 0%,
+      rgba(8, 17, 42, 0.62) 72%,
+      rgba(5, 11, 28, 0.72) 100%
+    );
+    border: 2px solid rgba(102, 208, 255, 0.55);
+    box-shadow:
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.22),
+      inset 0 -2px 8px rgba(0, 8, 24, 0.55),
+      0 0 16px rgba(56, 189, 248, 0.28);
+    transition: opacity 90ms ease-out;
+  }
+
+  .wz-joy-glass.wz-joy-active {
+    border-color: rgba(112, 226, 255, 0.88);
+    box-shadow:
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.28),
+      inset 0 -2px 10px rgba(0, 10, 32, 0.6),
+      0 0 22px rgba(56, 205, 255, 0.48),
+      0 0 4px rgba(175, 240, 255, 0.65);
+  }
+
+  .wz-joy-knob {
+    background: radial-gradient(
+      circle at 35% 30%,
+      rgba(166, 232, 255, 0.92) 0%,
+      rgba(48, 162, 235, 0.88) 46%,
+      rgba(14, 72, 148, 0.92) 100%
+    );
+    border: 2px solid rgba(226, 248, 255, 0.88);
+    box-shadow:
+      inset 0 2px 3px rgba(255, 255, 255, 0.55),
+      0 4px 12px rgba(0, 12, 36, 0.55),
+      0 0 12px rgba(82, 212, 255, 0.45);
+  }
+
+  .wz-boost-btn {
+    background: radial-gradient(
+      circle at 38% 30%,
+      rgba(36, 56, 104, 0.68) 0%,
+      rgba(10, 20, 48, 0.78) 68%,
+      rgba(6, 12, 32, 0.86) 100%
+    );
+    border: 2.5px solid rgba(255, 190, 64, 0.82);
+    box-shadow:
+      inset 0 2px 0 rgba(255, 255, 255, 0.24),
+      inset 0 -3px 8px rgba(0, 6, 22, 0.6),
+      0 0 18px rgba(255, 174, 43, 0.34),
+      0 5px 14px rgba(0, 0, 0, 0.42);
+    transition: transform 80ms cubic-bezier(0.16, 1, 0.3, 1), border-color 80ms ease, box-shadow 80ms ease;
+  }
+
+  .wz-boost-btn.wz-boost-active {
+    transform: scale(0.91);
+    background: radial-gradient(
+      circle at 42% 32%,
+      rgba(255, 186, 54, 0.58) 0%,
+      rgba(214, 108, 12, 0.62) 64%,
+      rgba(120, 46, 4, 0.76) 100%
+    );
+    border-color: #fff099;
+    box-shadow:
+      inset 0 2px 4px rgba(255, 255, 255, 0.5),
+      0 0 28px rgba(255, 208, 56, 0.72),
+      0 2px 8px rgba(0, 0, 0, 0.5);
+  }
+
+  .wz-btn-online {
+    background: linear-gradient(180deg, #32e2ff 0%, #0ea5e9 50%, #0284c7 53%, #039be5 100%);
+    box-shadow:
+      inset 0 2px 0 rgba(255, 255, 255, 0.58),
+      inset 0 -4px 0 rgba(2, 62, 115, 0.55),
+      0 5px 16px rgba(0, 0, 0, 0.42);
+    border: 3px solid #ffe066;
+    transition: transform 115ms cubic-bezier(0.16, 1, 0.3, 1), filter 115ms ease;
+  }
+  .wz-btn-online:hover {
+    filter: brightness(1.07);
+  }
+  .wz-btn-online:active {
+    transform: scale(0.95);
+  }
+
+  /* Lightweight GPU-composited micro-animations */
+  .wz-modal-pop {
+    animation: wzModalPop 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .wz-float {
+    animation: wzFloat 3.4s ease-in-out infinite;
+    will-change: transform;
+  }
+
+  .wz-shimmer {
+    position: relative;
+    overflow: hidden;
+  }
+  .wz-shimmer::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      115deg,
+      transparent 28%,
+      rgba(255, 255, 255, 0.34) 48%,
+      transparent 68%
+    );
+    transform: translateX(-130%);
+    animation: wzShimmer 3.2s ease-in-out infinite;
+    pointer-events: none;
+  }
+
+  .wz-pulse-glow {
+    animation: wzPulseGlow 2.1s ease-in-out infinite;
+  }
+
+  .wz-upgrade-pop {
+    animation: wzUpgradePop 380ms cubic-bezier(0.18, 1.35, 0.36, 1) both;
+  }
+
+  .wz-tip-slide {
+    animation: wzTipSlide 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .wz-card-enter {
+    animation: wzCardEnter 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .wz-streak-fire {
+    display: inline-block;
+    animation: wzStreakFire 1.6s ease-in-out infinite;
+    transform-origin: center bottom;
+  }
+
+  .wz-badge-bounce {
+    animation: wzBadgeBounce 1.8s ease-in-out infinite;
+  }
+}
+
+@keyframes wzModalPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.95) translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes wzFloat {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes wzShimmer {
+  0%,
+  62% {
+    transform: translateX(-135%);
+  }
+  100% {
+    transform: translateX(135%);
+  }
+}
+
+@keyframes wzPulseGlow {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.045);
+    opacity: 0.92;
+  }
+}
+
+@keyframes wzUpgradePop {
+  0% {
+    transform: scale(0.86);
+    opacity: 0.5;
+  }
+  65% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes wzTipSlide {
+  0% {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes wzCardEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes wzStreakFire {
+  0%,
+  100% {
+    transform: scale(1) rotate(-3deg);
+  }
+  50% {
+    transform: scale(1.14) rotate(3deg);
+  }
+}
+
+@keyframes wzBadgeBounce {
+  0%,
+  70%,
+  100% {
+    transform: translateY(0);
+  }
+  85% {
+    transform: translateY(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wz-btn-green,
+  .wz-btn-battle,
+  .wz-btn-online,
+  .wz-btn-blue,
+  .wz-btn-orange,
+  .wz-btn-red,
+  .wz-icon-gold {
+    transition: none;
+  }
+  .wz-modal-pop,
+  .wz-float,
+  .wz-shimmer::after,
+  .wz-pulse-glow,
+  .wz-upgrade-pop,
+  .wz-tip-slide,
+  .wz-card-enter,
+  .wz-streak-fire,
+  .wz-badge-bounce {
+    animation: none;
+  }
+}

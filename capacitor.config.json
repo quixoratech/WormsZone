@@ -1,0 +1,25 @@
+{
+  "appId": "com.kirefokinni.wormszone",
+  "appName": "কিরে ফকিন্নি, ডিম ? 🥹",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "backgroundColor": "#121c54",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false
+  },
+  "android": {
+    "backgroundColor": "#121c54",
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false,
+    "initialFocus": true
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 800,
+      "backgroundColor": "#121c54",
+      "showSpinner": false
+    }
+  }
+}

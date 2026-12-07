@@ -1,0 +1,47 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java 21 (required by Android Gradle Plugin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install ImageMagick for Android mipmap icons
+        run: sudo apt-get update && sudo apt-get install -y imagemagick
+
+      - name: Build web app and compile Android APK
+        run: bash android-export/build-apk.sh
+
+      - name: Upload Debug APK (ready to install on phone)
+        uses: actions/upload-artifact@v4
+        with:
+          name: kire-fokinni-dim-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      - name: Upload Release Unsigned APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: kire-fokinni-dim-release-unsigned-apk
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          retention-days: 30
