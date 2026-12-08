@@ -2,6 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { soundEngine } from '../game/audio';
 import type { ReplayFrame, ReplayRecording, ReplayWormFrame } from '../game/replayBuffer';
 import {
+  isMobileOrLowRam,
+  ReplayBlobStreamWriter,
+  saveBlobViaStream,
+} from '../game/replayStream';
+import {
   drawWormFace,
   getFloorPatternTile,
   getSprites,
@@ -53,17 +58,27 @@ function findReplayFramePair(
   return { a, b, alpha };
 }
 
-function pickBestVideoMime(): { mimeType: string; ext: 'mp4' | 'webm' } | null {
+
+
+function pickBestVideoMime(preferLight: boolean): { mimeType: string; ext: 'mp4' | 'webm' } | null {
   if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
     return null;
   }
-  const candidates: Array<{ mimeType: string; ext: 'mp4' | 'webm' }> = [
-    { mimeType: 'video/mp4;codecs=avc1.42E01E', ext: 'mp4' },
-    { mimeType: 'video/mp4', ext: 'mp4' },
-    { mimeType: 'video/webm;codecs=vp9', ext: 'webm' },
-    { mimeType: 'video/webm;codecs=vp8', ext: 'webm' },
-    { mimeType: 'video/webm', ext: 'webm' },
-  ];
+  // On Android/mobile, prefer hardware-friendly VP8 or baseline H.264 — avoid heavy software VP9 OOM crashes
+  const candidates: Array<{ mimeType: string; ext: 'mp4' | 'webm' }> = preferLight
+    ? [
+        { mimeType: 'video/webm;codecs=vp8', ext: 'webm' },
+        { mimeType: 'video/mp4;codecs=avc1.42E01E', ext: 'mp4' },
+        { mimeType: 'video/mp4', ext: 'mp4' },
+        { mimeType: 'video/webm', ext: 'webm' },
+      ]
+    : [
+        { mimeType: 'video/mp4;codecs=avc1.42E01E', ext: 'mp4' },
+        { mimeType: 'video/mp4', ext: 'mp4' },
+        { mimeType: 'video/webm;codecs=vp8', ext: 'webm' },
+        { mimeType: 'video/webm;codecs=vp9', ext: 'webm' },
+        { mimeType: 'video/webm', ext: 'webm' },
+      ];
   for (const c of candidates) {
     try {
       if (MediaRecorder.isTypeSupported(c.mimeType)) return c;
@@ -80,17 +95,7 @@ function makeTimestampSlug(): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
 }
 
-function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.rel = 'noopener';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 12000);
-}
+
 
 interface ReplayRenderResources {
   floorPattern: CanvasPattern | null;
@@ -317,6 +322,7 @@ export function ReplayModal({ recording, isRotated, onClose }: ReplayModalProps)
   const [exportQuality, setExportQuality] = useState<'720p' | '1080p'>('720p');
   const cancelExportRef = useRef(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamWriterRef = useRef<ReplayBlobStreamWriter | null>(null);
 
   const playingRef = useRef(playing);
   playingRef.current = playing;
@@ -424,189 +430,301 @@ export function ReplayModal({ recording, isRotated, onClose }: ReplayModalProps)
           // Ignore cleanup stop errors
         }
       }
+      if (streamWriterRef.current) {
+        void streamWriterRef.current.abort();
+        streamWriterRef.current = null;
+      }
     };
   }, [recording, totalSec, isRotated]);
 
   const handleDownloadSnapshot = () => {
     soundEngine.playClick();
-    const outW = exportQuality === '1080p' ? 1920 : 1280;
-    const outH = exportQuality === '1080p' ? 1080 : 720;
+    const mobile = isMobileOrLowRam();
+    const outW = mobile ? 1280 : exportQuality === '1080p' ? 1920 : 1280;
+    const outH = mobile ? 720 : exportQuality === '1080p' ? 1080 : 720;
     const off = document.createElement('canvas');
     off.width = outW;
     off.height = outH;
     const octx = off.getContext('2d', { alpha: false }) || off.getContext('2d');
-    if (!octx) return;
+    if (!octx) {
+      off.width = 0;
+      off.height = 0;
+      return;
+    }
 
-    const tile = getFloorPatternTile(recording.arenaTheme);
-    const sprites = getSprites();
-    const res: ReplayRenderResources = {
-      floorPattern: octx.createPattern(tile, 'repeat'),
-      sprites,
-      foodSprites: sprites.foods[recording.foodTheme] || sprites.foods.classic,
-      halfWorld: recording.worldSize / 2,
-      firstT: recording.frames[0]?.t ?? 0,
-      bMap: new Map<string, ReplayWormFrame>(),
-    };
+    try {
+      const tile = getFloorPatternTile(recording.arenaTheme);
+      const sprites = getSprites();
+      const res: ReplayRenderResources = {
+        floorPattern: octx.createPattern(tile, 'repeat'),
+        sprites,
+        foodSprites: sprites.foods[recording.foodTheme] || sprites.foods.classic,
+        halfWorld: recording.worldSize / 2,
+        firstT: recording.frames[0]?.t ?? 0,
+        bMap: new Map<string, ReplayWormFrame>(),
+      };
 
-    renderReplayFrame(octx, recording, res, elapsedRef.current, outW, outH, 1, true);
-    off.toBlob(
-      (blob) => {
-        if (!blob) return;
-        triggerBlobDownload(blob, `wormszone-moment-${makeTimestampSlug()}.png`);
-        setExportState('done');
-        setExportMsg('Saved HD photo to your device!');
-        window.setTimeout(() => setExportState('idle'), 2800);
-      },
-      'image/png',
-      1
-    );
+      renderReplayFrame(octx, recording, res, elapsedRef.current, outW, outH, 1, true);
+      off.toBlob(
+        async (blob) => {
+          off.width = 0;
+          off.height = 0;
+          if (!blob) {
+            setExportState('error');
+            setExportMsg('Could not capture photo on this device.');
+            return;
+          }
+          const filename = `wormszone-moment-${makeTimestampSlug()}.png`;
+          const saved = await saveBlobViaStream(blob, filename, 'image/png');
+          if (saved.ok) {
+            setExportState('done');
+            setExportMsg(`Saved HD photo (${saved.location})`);
+            window.setTimeout(() => setExportState('idle'), 3000);
+          } else if (saved.location === 'cancelled') {
+            setExportState('idle');
+          } else {
+            setExportState('error');
+            setExportMsg('Could not save photo — check storage permission.');
+          }
+        },
+        'image/png',
+        0.95
+      );
+    } catch {
+      off.width = 0;
+      off.height = 0;
+      setExportState('error');
+      setExportMsg('Photo capture ran out of memory on this device.');
+    }
   };
 
   const handleDownloadVideo = async () => {
     if (exportState === 'rendering') return;
     soundEngine.playClick();
 
-    const format = pickBestVideoMime();
+    const mobile = isMobileOrLowRam();
+    const format = pickBestVideoMime(mobile);
     const off = document.createElement('canvas');
-    const outW = exportQuality === '1080p' ? 1920 : 1280;
-    const outH = exportQuality === '1080p' ? 1080 : 720;
-    off.width = outW;
-    off.height = outH;
+
+    // Crash-proof mobile sizing: avoids OOM kills on 2-4GB RAM Android WebViews
+    const outW = mobile
+      ? exportQuality === '1080p'
+        ? 960
+        : 854
+      : exportQuality === '1080p'
+        ? 1920
+        : 1280;
+    const outH = mobile
+      ? exportQuality === '1080p'
+        ? 540
+        : 480
+      : exportQuality === '1080p'
+        ? 1080
+        : 720;
+    const fps = mobile ? 20 : 30;
+    const bitrate = mobile
+      ? exportQuality === '1080p'
+        ? 1_600_000
+        : 1_100_000
+      : exportQuality === '1080p'
+        ? 5_500_000
+        : 3_600_000;
+    const qualityTag = mobile ? (exportQuality === '1080p' ? '540p' : '480p') : exportQuality;
+
+    const releaseCanvas = () => {
+      try {
+        off.width = 0;
+        off.height = 0;
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
 
     const supportsStream = typeof off.captureStream === 'function';
     if (!format || !supportsStream) {
+      releaseCanvas();
       setExportState('error');
-      setExportMsg('Video recording unsupported in this browser — tap HD Photo instead!');
+      setExportMsg('Video recording unsupported in this WebView — tap HD Photo instead!');
       return;
     }
 
+    off.width = outW;
+    off.height = outH;
     const octx = off.getContext('2d', { alpha: false }) || off.getContext('2d');
     if (!octx) {
+      releaseCanvas();
       setExportState('error');
       setExportMsg('Could not allocate video encoder canvas.');
       return;
     }
 
-    const tile = getFloorPatternTile(recording.arenaTheme);
-    const sprites = getSprites();
-    const res: ReplayRenderResources = {
-      floorPattern: octx.createPattern(tile, 'repeat'),
-      sprites,
-      foodSprites: sprites.foods[recording.foodTheme] || sprites.foods.classic,
-      halfWorld: recording.worldSize / 2,
-      firstT: recording.frames[0]?.t ?? 0,
-      bMap: new Map<string, ReplayWormFrame>(),
-    };
-
-    cancelExportRef.current = false;
-    isExportingRef.current = true;
-    setPlaying(false);
-    setExportState('rendering');
-    setExportPct(0);
-    setExportMsg(`Encoding ${exportQuality} 30fps video...`);
-
-    const chunks: Blob[] = [];
-    const fps = 30;
-    const stream = off.captureStream(fps);
-    const bitrate = exportQuality === '1080p' ? 7_500_000 : 4_800_000;
-
-    let recorder: MediaRecorder;
+    let stream: MediaStream | null = null;
+    let writer: ReplayBlobStreamWriter | null = null;
     try {
-      recorder = format.mimeType
-        ? new MediaRecorder(stream, {
-            mimeType: format.mimeType,
-            videoBitsPerSecond: bitrate,
-          })
-        : new MediaRecorder(stream, { videoBitsPerSecond: bitrate });
-    } catch {
+      const tile = getFloorPatternTile(recording.arenaTheme);
+      const sprites = getSprites();
+      const res: ReplayRenderResources = {
+        floorPattern: octx.createPattern(tile, 'repeat'),
+        sprites,
+        foodSprites: sprites.foods[recording.foodTheme] || sprites.foods.classic,
+        halfWorld: recording.worldSize / 2,
+        firstT: recording.frames[0]?.t ?? 0,
+        bMap: new Map<string, ReplayWormFrame>(),
+      };
+
+      const mimeOut = format.mimeType || 'video/webm';
+      const filename = `wormszone-replay-${qualityTag}-${makeTimestampSlug()}.${format.ext}`;
+
+      cancelExportRef.current = false;
+      isExportingRef.current = true;
+      setPlaying(false);
+      setExportState('rendering');
+      setExportPct(0);
+      setExportMsg(`Streaming ${qualityTag} ${fps}fps video...`);
+
+      writer = await ReplayBlobStreamWriter.create(filename, mimeOut);
+      streamWriterRef.current = writer;
+
+      stream = off.captureStream(fps);
+
+      let recorder: MediaRecorder;
       try {
-        recorder = new MediaRecorder(stream);
+        recorder = format.mimeType
+          ? new MediaRecorder(stream, {
+              mimeType: format.mimeType,
+              videoBitsPerSecond: bitrate,
+            })
+          : new MediaRecorder(stream, { videoBitsPerSecond: bitrate });
       } catch {
-        isExportingRef.current = false;
-        setExportState('error');
-        setExportMsg('Phone browser blocked video encoder — try HD Photo!');
+        try {
+          recorder = new MediaRecorder(stream);
+        } catch {
+          await writer.abort();
+          streamWriterRef.current = null;
+          writer = null;
+          isExportingRef.current = false;
+          setExportState('error');
+          setExportMsg('Phone WebView blocked video encoder — try HD Photo!');
+          return;
+        }
+      }
+
+      recorderRef.current = recorder;
+      const activeWriter = writer;
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          activeWriter.enqueueChunk(ev.data);
+        }
+      };
+
+      const finishedPromise = new Promise<void>((resolve) => {
+        recorder.onstop = () => resolve();
+        recorder.onerror = () => resolve();
+      });
+
+      // Paint frame 0 before starting capture so there is never a blank intro frame
+      renderReplayFrame(octx, recording, res, 0, outW, outH, 1, true);
+      // Small 400ms timeslice flushes compact Blob chunks immediately to the stream sink
+      recorder.start(400);
+
+      const startWall = performance.now();
+      const isDiskStreamed = writer.backend !== 'blob-stream';
+      const clipDuration = Math.max(
+        0.5,
+        Math.min(isDiskStreamed ? 120 : mobile ? 30 : 60, totalSec)
+      );
+      const frameIntervalMs = 1000 / fps;
+      let lastPaint = startWall;
+
+      await new Promise<void>((resolve) => {
+        const step = (now: number) => {
+          if (cancelExportRef.current || activeWriter.hitCap) {
+            resolve();
+            return;
+          }
+          const elapsed = (now - startWall) / 1000;
+          if (now - lastPaint >= frameIntervalMs) {
+            lastPaint = now;
+            const t = Math.min(clipDuration, elapsed);
+            renderReplayFrame(octx, recording, res, t, outW, outH, 1, true);
+            const pct = Math.min(99, Math.round((t / clipDuration) * 100));
+            setExportPct(pct);
+          }
+
+          if (elapsed >= clipDuration + 0.1) {
+            resolve();
+            return;
+          }
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      });
+
+      if (recorder.state !== 'inactive') {
+        try {
+          recorder.stop();
+        } catch {
+          // Ignore stop errors
+        }
+      }
+      stream.getTracks().forEach((tr) => tr.stop());
+      stream = null;
+      await finishedPromise;
+
+      recorderRef.current = null;
+      isExportingRef.current = false;
+
+      if (cancelExportRef.current) {
+        await writer.abort();
+        streamWriterRef.current = null;
+        writer = null;
+        setExportState('idle');
+        setExportMsg('');
         return;
       }
-    }
 
-    recorderRef.current = recorder;
-    recorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-    };
+      setExportPct(100);
+      setExportMsg('Finalizing streamed video...');
 
-    const finishedPromise = new Promise<void>((resolve) => {
-      recorder.onstop = () => resolve();
-      recorder.onerror = () => resolve();
-    });
+      const saved = await writer.finalize();
+      streamWriterRef.current = null;
+      writer = null;
 
-    // Paint frame 0 before starting capture so there is never a blank intro frame
-    renderReplayFrame(octx, recording, res, 0, outW, outH, 1, true);
-    recorder.start(250);
-
-    const startWall = performance.now();
-    const clipDuration = Math.max(0.5, totalSec);
-
-    await new Promise<void>((resolve) => {
-      const step = (now: number) => {
-        if (cancelExportRef.current) {
-          resolve();
-          return;
-        }
-        const elapsed = (now - startWall) / 1000;
-        const t = Math.min(clipDuration, elapsed);
-        renderReplayFrame(octx, recording, res, t, outW, outH, 1, true);
-
-        const pct = Math.min(99, Math.round((t / clipDuration) * 100));
-        setExportPct(pct);
-
-        if (elapsed >= clipDuration + 0.08) {
-          resolve();
-          return;
-        }
-        requestAnimationFrame(step);
-      };
-      requestAnimationFrame(step);
-    });
-
-    if (recorder.state !== 'inactive') {
-      try {
-        recorder.stop();
-      } catch {
-        // Ignore stop errors
+      if (saved.location === 'empty') {
+        setExportState('error');
+        setExportMsg('Video file was empty on this device — try HD Photo!');
+        return;
       }
-    }
-    stream.getTracks().forEach((tr) => tr.stop());
-    await finishedPromise;
 
-    recorderRef.current = null;
-    isExportingRef.current = false;
+      const sizeMb = (saved.totalBytes / (1024 * 1024)).toFixed(1);
 
-    if (cancelExportRef.current) {
-      setExportState('idle');
-      setExportMsg('');
-      return;
-    }
-
-    const mimeOut = format.mimeType || 'video/webm';
-    const blob = new Blob(chunks, { type: mimeOut });
-    if (blob.size < 200) {
+      if (saved.ok) {
+        setExportState('done');
+        setExportMsg(`Saved ${qualityTag} (${sizeMb} MB) → ${saved.location}`);
+        soundEngine.playChest();
+        window.setTimeout(() => setExportState('idle'), 4000);
+      } else if (saved.location === 'cancelled') {
+        setExportState('idle');
+        setExportMsg('');
+      } else {
+        setExportState('error');
+        setExportMsg('Could not save video — try HD Photo instead!');
+      }
+    } catch {
+      recorderRef.current = null;
+      isExportingRef.current = false;
+      if (writer) {
+        await writer.abort().catch(() => {});
+        streamWriterRef.current = null;
+      }
       setExportState('error');
-      setExportMsg('Video file was empty on this device — try HD Photo!');
-      return;
+      setExportMsg('Video export stopped safely to protect memory — try HD Photo!');
+    } finally {
+      if (stream) {
+        stream.getTracks().forEach((tr) => tr.stop());
+      }
+      releaseCanvas();
     }
-
-    const filename = `wormszone-replay-${exportQuality}-${makeTimestampSlug()}.${format.ext}`;
-    setExportPct(100);
-
-    // Always trigger direct download so it saves cleanly to the phone's Downloads folder
-    triggerBlobDownload(blob, filename);
-
-    // Optionally offer native mobile share sheet if supported
-    const sizeMb = (blob.size / (1024 * 1024)).toFixed(1);
-    setExportState('done');
-    setExportMsg(`Downloaded ${exportQuality} replay (${sizeMb} MB · .${format.ext})`);
-    soundEngine.playChest();
-    window.setTimeout(() => setExportState('idle'), 3600);
   };
 
   const handleCancelExport = () => {

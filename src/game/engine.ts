@@ -268,7 +268,10 @@ export class WormsGameEngine {
   private segRefCursor = 0;
   private queryFoods: FoodItem[] = [];
   private querySegs: SegRef[] = [];
-  private readonly aiRayOffsets = [-2.08, -1.55, -1.04, -0.52, 0, 0.52, 1.04, 1.55, 2.08];
+  private aiEnemySegs: SegRef[] = [];
+  private readonly aiRayOffsets = [
+    -2.78, -2.35, -1.92, -1.5, -1.08, -0.7, -0.34, 0, 0.34, 0.7, 1.08, 1.5, 1.92, 2.35, 2.78,
+  ];
   private lowPerfMode = false;
 
   private particles: Particle[] = [];
@@ -2424,12 +2427,48 @@ export class WormsGameEngine {
       return;
     }
 
-    // 3. Veteran 9-Ray Danger Sensing + Anti-Coil Surround Escape
-    const lookScale = (isCautious ? 1.48 : isAggressive ? 1.16 : 1.28) * speedLook;
-    const lookDist = (175 + bot.radius * 3.2) * lookScale;
-    const probeX = head.x + Math.cos(bot.angle) * (lookDist * 0.36);
-    const probeY = head.y + Math.sin(bot.angle) * (lookDist * 0.36);
-    const nearby = this.segGrid.query(probeX, probeY, lookDist * 1.02, this.querySegs);
+    // 3. Advanced 15-Ray Predictive Danger Sensing + Strict Safe-Distance Halo
+    // (Near-camera bots ALWAYS sense every frame so they never drift into the player's body!)
+    const lookScale = (isCautious ? 1.55 : isAggressive ? 1.28 : 1.42) * (bot.boosting ? 1.42 : 1);
+    const lookDist = (225 + bot.radius * 3.8) * lookScale;
+    const probeX = head.x + Math.cos(bot.angle) * (lookDist * 0.34);
+    const probeY = head.y + Math.sin(bot.angle) * (lookDist * 0.34);
+    const nearby = this.segGrid.query(probeX, probeY, lookDist * 1.12, this.querySegs);
+
+    // Filter out the bot's OWN segments FIRST so long/coiled bots never blind themselves!
+    const enemySegs = this.aiEnemySegs;
+    enemySegs.length = 0;
+    const maxEnemySample = this.lowPerfMode ? 44 : 72;
+    const playerId = this.player?.alive ? this.player.id : -1;
+    let sawPlayerSeg = false;
+
+    for (let i = 0; i < nearby.length; i++) {
+      const sr = nearby[i];
+      if (sr.wormId === bot.id) continue;
+      if (sr.wormId === playerId) sawPlayerSeg = true;
+      enemySegs.push(sr);
+      if (enemySegs.length >= maxEnemySample) break;
+    }
+
+    // Explicitly guarantee nearby PLAYER segments are always in the bot's danger buffer
+    if (this.player?.alive && this.player.id !== bot.id && isNearCamera && (!sawPlayerSeg || enemySegs.length >= maxEnemySample)) {
+      const pSegs = this.player.segments;
+      const pRad = this.player.radius;
+      const pCheckR = lookDist + pRad + 85;
+      const pCheckR2 = pCheckR * pCheckR;
+      const pStep = pSegs.length > 140 ? 3 : 2;
+      let added = 0;
+      for (let s = 0; s < pSegs.length; s += pStep) {
+        const pt = pSegs[s];
+        const dx = pt.x - head.x;
+        const dy = pt.y - head.y;
+        if (dx * dx + dy * dy <= pCheckR2) {
+          enemySegs.push({ wormId: this.player.id, x: pt.x, y: pt.y, r: pRad });
+          added++;
+          if (added >= 28) break;
+        }
+      }
+    }
 
     let dangerAhead = false;
     let closestThreatSq = Infinity;
@@ -2437,36 +2476,120 @@ export class WormsGameEngine {
     let rightThreats = 0;
     let frontThreats = 0;
     let rearThreats = 0;
-    const closeRingSq = (bot.radius + 112) * (bot.radius + 112);
-    const maxSample = this.lowPerfMode ? 18 : 28;
-    let threatCount = 0;
+    let repulseX = 0;
+    let repulseY = 0;
 
-    for (let i = 0; i < nearby.length; i++) {
-      const sr = nearby[i];
-      if (sr.wormId === bot.id) continue;
+    // Maintain a generous safe comfort halo around other worms (extra respect around player body)
+    const baseHalo = (isCautious ? 148 : isAggressive ? 112 : 132) * (bot.boosting ? 1.24 : 1);
+
+    for (let i = 0; i < enemySegs.length; i++) {
+      const sr = enemySegs[i];
       const dx = sr.x - head.x;
       const dy = sr.y - head.y;
       const d2 = dx * dx + dy * dy + 1;
+      const isPlayerSeg = sr.wormId === playerId;
+      const comfortR = bot.radius + sr.r + baseHalo + (isPlayerSeg ? 26 : 0);
+      const comfortR2 = comfortR * comfortR;
       const rel = normalizeAngle(Math.atan2(dy, dx) - bot.angle);
       const absRel = Math.abs(rel);
 
-      if (d2 < closeRingSq * 1.45) {
-        if (absRel < 0.72) frontThreats++;
-        else if (absRel > 2.2) rearThreats++;
+      if (d2 < comfortR2 * 1.4) {
+        if (absRel < 0.78) frontThreats++;
+        else if (absRel > 2.25) rearThreats++;
         else if (rel > 0) rightThreats++;
         else leftThreats++;
       }
 
-      if (absRel < 1.52 || d2 < closeRingSq) {
-        dangerAhead = true;
-        if (d2 < closestThreatSq) closestThreatSq = d2;
-        threatCount++;
-        if (threatCount >= maxSample) break;
+      if (d2 < comfortR2) {
+        const dist = Math.sqrt(d2);
+        const weight = ((comfortR - dist) / comfortR) * (isPlayerSeg ? 1.35 : 1);
+        repulseX -= (dx / dist) * weight;
+        repulseY -= (dy / dist) * weight;
+        if (absRel < 2.05 || dist < bot.radius + sr.r + 76) {
+          dangerAhead = true;
+          if (d2 < closestThreatSq) closestThreatSq = d2;
+        }
+      } else if (absRel < 1.12 && d2 < lookDist * lookDist) {
+        // Predictive forward corridor check: detect walls of segments well before turning radius!
+        const forwardR = bot.radius + sr.r + 58;
+        const proj = dx * Math.cos(bot.angle) + dy * Math.sin(bot.angle);
+        if (proj > 0) {
+          const perpSq = d2 - proj * proj;
+          if (perpSq < forwardR * forwardR) {
+            dangerAhead = true;
+            if (d2 < closestThreatSq) closestThreatSq = d2;
+          }
+        }
       }
     }
 
-    // Predict incoming enemy heads at 0.28s & 0.58s ahead + detect head-on rushes
-    const headAvoidR = (isCautious ? 290 : 220) + bot.radius * 2.5;
+    // Explicit Player Head Safety Radius: prevents bots from approaching the player's head directly
+    const activePlayer =
+      this.player && this.player.alive && this.player.id !== bot.id ? this.player : null;
+    const pHead = activePlayer ? activePlayer.segments[0] : null;
+    const pSpeed = activePlayer ? BASE_SPEED * (activePlayer.boosting ? BOOST_MULT : 1) : 0;
+    const pCos = activePlayer ? Math.cos(activePlayer.angle) : 1;
+    const pSin = activePlayer ? Math.sin(activePlayer.angle) : 0;
+    const playerHeadSafetyR = activePlayer
+      ? bot.radius +
+        activePlayer.radius +
+        (isCautious ? 255 : isAggressive ? 190 : 225) +
+        (activePlayer.boosting ? 75 : 0) +
+        (bot.boosting ? 45 : 0)
+      : 0;
+    const playerHeadSafetyR2 = playerHeadSafetyR * playerHeadSafetyR;
+    const pPred1X = pHead ? pHead.x + pCos * (pSpeed * 0.28) : 0;
+    const pPred1Y = pHead ? pHead.y + pSin * (pSpeed * 0.28) : 0;
+    const pPred2X = pHead ? pHead.x + pCos * (pSpeed * 0.58) : 0;
+    const pPred2Y = pHead ? pHead.y + pSin * (pSpeed * 0.58) : 0;
+    let insidePlayerHeadSafety = false;
+
+    if (pHead) {
+      const pdx = head.x - pHead.x;
+      const pdy = head.y - pHead.y;
+      const pd2 = pdx * pdx + pdy * pdy + 1;
+      const outerSafetyR = playerHeadSafetyR * 1.42;
+      const outerSafetyR2 = outerSafetyR * outerSafetyR;
+
+      if (pd2 < outerSafetyR2) {
+        const pd = Math.sqrt(pd2);
+        const dirToPlayerAng = Math.atan2(-pdy, -pdx);
+        const headingTowardPlayer = Math.abs(normalizeAngle(dirToPlayerAng - bot.angle));
+        const inInnerZone = pd2 < playerHeadSafetyR2;
+        const approachingHeadCone = headingTowardPlayer < 1.38;
+
+        // Also check distance to player's velocity-projected nose position
+        const fdx = head.x - pPred1X;
+        const fdy = head.y - pPred1Y;
+        const fd2 = fdx * fdx + fdy * fdy;
+        const inProjectedNose = fd2 < playerHeadSafetyR2 * 0.92;
+
+        if (inInnerZone || inProjectedNose || approachingHeadCone) {
+          const awayX = pdx / pd;
+          const awayY = pdy / pd;
+          // Blend radial push with tangential glide so bots arc smoothly around the player's head
+          const crossSide = pdx * pSin - pdy * pCos >= 0 ? 1 : -1;
+          const tangX = -awayY * crossSide;
+          const tangY = awayX * crossSide;
+          const urgency = inInnerZone
+            ? 2.4 + ((playerHeadSafetyR - pd) / playerHeadSafetyR) * 2.2
+            : inProjectedNose
+              ? 1.9
+              : ((outerSafetyR - pd) / outerSafetyR) * 1.35;
+          repulseX += (awayX * 0.78 + tangX * 0.48) * urgency;
+          repulseY += (awayY * 0.78 + tangY * 0.48) * urgency;
+
+          if (inInnerZone || inProjectedNose || (headingTowardPlayer < 0.98 && pd < playerHeadSafetyR * 1.28)) {
+            dangerAhead = true;
+            insidePlayerHeadSafety = true;
+            if (pd2 < closestThreatSq) closestThreatSq = pd2;
+          }
+        }
+      }
+    }
+
+    // Predict incoming enemy heads at 0.44s ahead + detect head-on rushes
+    const headAvoidR = (isCautious ? 330 : 265) + bot.radius * 3.0;
     const headAvoidR2 = headAvoidR * headAvoidR;
     let headOnAttacker: WormEntity | null = null;
     let headOnDistSq = Infinity;
@@ -2476,8 +2599,8 @@ export class WormsGameEngine {
       if (!other.alive || other.id === bot.id) continue;
       const oh = other.segments[0];
       const oSpd = BASE_SPEED * (other.boosting ? BOOST_MULT : 1);
-      const predX = oh.x + Math.cos(other.angle) * (oSpd * 0.36);
-      const predY = oh.y + Math.sin(other.angle) * (oSpd * 0.36);
+      const predX = oh.x + Math.cos(other.angle) * (oSpd * 0.44);
+      const predY = oh.y + Math.sin(other.angle) * (oSpd * 0.44);
       const dx = predX - head.x;
       const dy = predY - head.y;
       const d2 = dx * dx + dy * dy + 1;
@@ -2487,15 +2610,16 @@ export class WormsGameEngine {
         const otherAimAtMe = Math.abs(
           normalizeAngle(Math.atan2(head.y - oh.y, head.x - oh.x) - other.angle)
         );
-        // Detect enemy trying to ram/cut across our nose
-        if (relToOther < 0.85 && otherAimAtMe < 0.72 && d2 < headOnDistSq) {
+        if (relToOther < 1.05 && otherAimAtMe < 0.85 && d2 < headOnDistSq) {
           headOnAttacker = other;
           headOnDistSq = d2;
         }
-        if (relToOther < 1.25 && (isCautious || other.boosting || other.mass >= bot.mass * 0.55)) {
+        if (
+          relToOther < 1.45 &&
+          (other.isPlayer || isCautious || other.boosting || other.mass >= bot.mass * 0.45)
+        ) {
           dangerAhead = true;
           if (d2 < closestThreatSq) closestThreatSq = d2;
-          threatCount++;
         }
       }
     }
@@ -2506,28 +2630,42 @@ export class WormsGameEngine {
       (frontThreats >= 2 && (leftThreats >= 2 || rightThreats >= 2)) ||
       leftThreats + rightThreats + frontThreats + rearThreats >= 7;
 
-    if (dangerAhead || isBeingCoiled) {
+    if (dangerAhead || isBeingCoiled || insidePlayerHeadSafety) {
       const offsets = this.aiRayOffsets;
-      const corridorW = (bot.radius + 58) * (bot.radius + 58);
+      const rayCount = offsets.length;
       const maxClearSq = lookDist * lookDist;
-      let bestRayAngle = bot.angle;
-      let bestScore = -Infinity;
+      const rayClears = new Array<number>(rayCount);
+      const rayAngles = new Array<number>(rayCount);
+      const hasRepulse = repulseX * repulseX + repulseY * repulseY > 0.01;
+      const repulseAng = hasRepulse ? Math.atan2(repulseY, repulseX) : bot.angle;
 
-      for (let r = 0; r < offsets.length; r++) {
+      for (let r = 0; r < rayCount; r++) {
         const off = offsets[r];
         const candAng = normalizeAngle(bot.angle + off);
+        rayAngles[r] = candAng;
         const rx = Math.cos(candAng);
         const ry = Math.sin(candAng);
 
-        // Penalize rays pointing straight into the arena wall
-        const endX = head.x + rx * lookDist * 0.88;
-        const endY = head.y + ry * lookDist * 0.88;
-        if (Math.abs(endX) > HALF_WORLD - 135 || Math.abs(endY) > HALF_WORLD - 135) {
-          continue;
+        // Compute wall clearance along ray instead of blindly dropping all rays near corners
+        let minClearSq = maxClearSq;
+        const wallDistX =
+          rx > 0.01
+            ? (HALF_WORLD - 130 - head.x) / rx
+            : rx < -0.01
+              ? (-HALF_WORLD + 130 - head.x) / rx
+              : lookDist;
+        const wallDistY =
+          ry > 0.01
+            ? (HALF_WORLD - 130 - head.y) / ry
+            : ry < -0.01
+              ? (-HALF_WORLD + 130 - head.y) / ry
+              : lookDist;
+        const wallClear = Math.max(0, Math.min(lookDist, wallDistX, wallDistY));
+        if (wallClear * wallClear < minClearSq) {
+          minClearSq = wallClear * wallClear;
         }
 
-        // Penalize dungeon obstacles along ray
-        let minClearSq = maxClearSq;
+        // Check dungeon obstacles along ray
         for (let oi = 0; oi < this.obstacles.length; oi++) {
           const obs = this.obstacles[oi];
           const vx = obs.x - head.x;
@@ -2535,70 +2673,117 @@ export class WormsGameEngine {
           const proj = vx * rx + vy * ry;
           if (proj <= 0 || proj > lookDist) continue;
           const perpSq = vx * vx + vy * vy - proj * proj;
-          const safeO = obs.radius + bot.radius + 32;
+          const safeO = obs.radius + bot.radius + 46;
           if (perpSq < safeO * safeO) {
-            const dSq = proj * proj;
+            const dSq = Math.max(0, proj - obs.radius) ** 2;
             if (dSq < minClearSq) minClearSq = dSq;
           }
         }
 
-        // Check enemy body clearance along this ray
-        const rayCap = Math.min(nearby.length, this.lowPerfMode ? 20 : 34);
-        for (let i = 0; i < rayCap; i++) {
-          const sr = nearby[i];
-          if (sr.wormId === bot.id) continue;
+        // Check ALL filtered enemy segments (including player body!) along this ray
+        for (let i = 0; i < enemySegs.length; i++) {
+          const sr = enemySegs[i];
           const vx = sr.x - head.x;
           const vy = sr.y - head.y;
           const proj = vx * rx + vy * ry;
-          if (proj <= -14) continue;
+          if (proj <= -18) continue;
           const dSq = vx * vx + vy * vy;
           const perpSq = dSq - proj * proj;
-          if (perpSq < corridorW && dSq < minClearSq) {
-            minClearSq = dSq;
+          const corridorR = bot.radius + sr.r + (sr.wormId === playerId ? 68 : 54);
+          if (perpSq < corridorR * corridorR) {
+            const effClear = Math.max(0, Math.sqrt(dSq) - sr.r - bot.radius);
+            const effSq = effClear * effClear;
+            if (effSq < minClearSq) minClearSq = effSq;
           }
         }
 
-        // Also avoid rays pointing directly into a predicted enemy head
+        // Strongly penalize any ray entering the player's current or projected head safety radius
+        if (pHead) {
+          const checkHeadZone = (hx: number, hy: number, zoneR: number, mult: number) => {
+            const vx = hx - head.x;
+            const vy = hy - head.y;
+            const proj = vx * rx + vy * ry;
+            if (proj <= 0 || proj > lookDist + zoneR) return;
+            const dSq = vx * vx + vy * vy;
+            const perpSq = dSq - proj * proj;
+            if (perpSq < zoneR * zoneR) {
+              const clearToZone = Math.max(0, Math.sqrt(dSq) - zoneR);
+              const capped = clearToZone * clearToZone;
+              minClearSq = Math.min(minClearSq * mult, capped);
+            }
+          };
+          checkHeadZone(pHead.x, pHead.y, playerHeadSafetyR * 0.92, 0.14);
+          checkHeadZone(pPred1X, pPred1Y, playerHeadSafetyR * 0.85, 0.18);
+          checkHeadZone(pPred2X, pPred2Y, playerHeadSafetyR * 0.72, 0.34);
+        }
+
+        // Penalize rays pointing directly into a predicted enemy head or crossing right in front of its nose
         if (headOnAttacker) {
           const oh = headOnAttacker.segments[0];
-          const vx = oh.x - head.x;
-          const vy = oh.y - head.y;
+          const oSpd = BASE_SPEED * (headOnAttacker.boosting ? BOOST_MULT : 1);
+          const ox = oh.x + Math.cos(headOnAttacker.angle) * (oSpd * 0.32);
+          const oy = oh.y + Math.sin(headOnAttacker.angle) * (oSpd * 0.32);
+          const vx = ox - head.x;
+          const vy = oy - head.y;
           const proj = vx * rx + vy * ry;
           if (proj > 0) {
             const dSq = vx * vx + vy * vy;
             const perpSq = dSq - proj * proj;
-            if (perpSq < (bot.radius + 88) * (bot.radius + 88)) {
-              minClearSq *= 0.45;
+            const headPad = bot.radius + headOnAttacker.radius + 95;
+            if (perpSq < headPad * headPad) {
+              minClearSq *= 0.25;
             }
           }
         }
 
-        // Prefer wide-open gap with smooth minimal turn cost; pull gently away from arena corners
-        const centerPull =
-          Math.abs(normalizeAngle(candAng - Math.atan2(-head.y, -head.x))) * 1400;
-        const turnPenalty = Math.abs(off) * (isBeingCoiled ? 1200 : 2800);
-        const score = minClearSq - turnPenalty - centerPull * 0.25;
+        rayClears[r] = minClearSq;
+      }
+
+      // Second pass: favor WIDE open area corridors (neighboring ray clearance) over tight gaps
+      let bestRayAngle = bot.angle;
+      let bestClearSq = 0;
+      let bestScore = -Infinity;
+      const toCenterAng = Math.atan2(-head.y, -head.x);
+
+      for (let r = 0; r < rayCount; r++) {
+        const candAng = rayAngles[r];
+        const minClearSq = rayClears[r];
+        const leftClear = r > 0 ? rayClears[r - 1] : minClearSq * 0.6;
+        const rightClear = r < rayCount - 1 ? rayClears[r + 1] : minClearSq * 0.6;
+        const areaWidthBonus = (leftClear + rightClear) * 0.22;
+
+        const repulseBonus = hasRepulse
+          ? (Math.PI - Math.abs(normalizeAngle(candAng - repulseAng))) *
+            (insidePlayerHeadSafety ? 6200 : 3800)
+          : 0;
+        const centerPull = Math.abs(normalizeAngle(candAng - toCenterAng)) * 1100;
+        const turnPenalty =
+          Math.abs(offsets[r]) * (isBeingCoiled || insidePlayerHeadSafety ? 750 : 1850);
+        const score = minClearSq + areaWidthBonus + repulseBonus - turnPenalty - centerPull * 0.25;
+
         if (score > bestScore) {
           bestScore = score;
+          bestClearSq = minClearSq;
           bestRayAngle = candAng;
         }
       }
 
-      // Crisp micro-feint if a boosting rival is rushing head-on & we're skilled
-      if (headOnAttacker && !isBeingCoiled && headOnDistSq < 185 * 185 && skill > 0.72) {
-        const oh = headOnAttacker.segments[0];
-        const toAttacker = Math.atan2(oh.y - head.y, oh.x - head.x);
-        const side = normalizeAngle(bot.angle - toAttacker) >= 0 ? 1 : -1;
-        const feintAng = normalizeAngle(toAttacker + side * 1.24);
-        bot.targetAngle = bestScore > 110 * 110 ? bestRayAngle : feintAng;
-      } else {
-        bot.targetAngle = bestRayAngle;
-      }
+      bot.targetAngle = bestRayAngle;
 
-      // Immediate emergency boost when breaking out of a coil trap or close ambush!
-      const panicDist = (isCautious ? 132 : 102) + bot.radius * 1.45;
-      if ((isBeingCoiled || closestThreatSq < panicDist * panicDist) && bot.mass > 20) {
-        bot.aiBoostTimer = Math.max(bot.aiBoostTimer, isBeingCoiled ? 0.36 : 0.24);
+      // CRITICAL FIX: BRAKE while turning away from danger (tight turning radius!)
+      // Only boost when ALREADY lined up with a wide-open escape lane!
+      const turnNeeded = Math.abs(normalizeAngle(bestRayAngle - bot.angle));
+      const openEscape = bestClearSq > (bot.radius + 165) * (bot.radius + 165);
+      if (turnNeeded > 0.42 || !openEscape) {
+        bot.boosting = false;
+        bot.aiBoostTimer = 0;
+      } else if (
+        (isBeingCoiled ||
+          insidePlayerHeadSafety ||
+          closestThreatSq < (bot.radius + 125) * (bot.radius + 125)) &&
+        bot.mass > 24
+      ) {
+        bot.aiBoostTimer = Math.max(bot.aiBoostTimer, isBeingCoiled ? 0.28 : 0.16);
         bot.boosting = true;
       }
       return;
@@ -2614,13 +2799,79 @@ export class WormsGameEngine {
           ? 0.14 + Math.random() * 0.16
           : 0.16 + Math.random() * 0.18;
 
-    // 4A. High-value Treasure Chest & Potion Hunting (when close & safe)
+    // Helper: check whether a world point sits inside the player's current or projected head safety radius
+    const isPointInPlayerHeadSafety = (px: number, py: number, padScale = 1): boolean => {
+      if (!pHead) return false;
+      const r = playerHeadSafetyR * padScale;
+      const r2 = r * r;
+      const dx0 = px - pHead.x;
+      const dy0 = py - pHead.y;
+      if (dx0 * dx0 + dy0 * dy0 < r2) return true;
+      const dx1 = px - pPred1X;
+      const dy1 = py - pPred1Y;
+      return dx1 * dx1 + dy1 * dy1 < r2 * 0.85;
+    };
+
+    // Helper: verify a target heading won't steer into enemy bodies, obstacles, or player's head safety radius
+    const isHeadingSafe = (ang: number, maxDist: number): boolean => {
+      const rx = Math.cos(ang);
+      const ry = Math.sin(ang);
+      const endX = head.x + rx * Math.min(maxDist, 180);
+      const endY = head.y + ry * Math.min(maxDist, 180);
+      if (Math.abs(endX) > HALF_WORLD - 150 || Math.abs(endY) > HALF_WORLD - 150) return false;
+
+      // Never pick a heading that approaches into the player's head safety zone
+      if (pHead) {
+        const vx = pHead.x - head.x;
+        const vy = pHead.y - head.y;
+        const proj = vx * rx + vy * ry;
+        if (proj > 0 && proj < maxDist + playerHeadSafetyR) {
+          const perpSq = vx * vx + vy * vy - proj * proj;
+          const safeR = playerHeadSafetyR * 0.92;
+          if (perpSq < safeR * safeR) return false;
+        }
+        const fvx = pPred1X - head.x;
+        const fvy = pPred1Y - head.y;
+        const fproj = fvx * rx + fvy * ry;
+        if (fproj > 0 && fproj < maxDist + playerHeadSafetyR * 0.85) {
+          const fperpSq = fvx * fvx + fvy * fvy - fproj * fproj;
+          const fsafeR = playerHeadSafetyR * 0.82;
+          if (fperpSq < fsafeR * fsafeR) return false;
+        }
+      }
+
+      for (let oi = 0; oi < this.obstacles.length; oi++) {
+        const obs = this.obstacles[oi];
+        const vx = obs.x - head.x;
+        const vy = obs.y - head.y;
+        const proj = vx * rx + vy * ry;
+        if (proj <= 0 || proj > maxDist) continue;
+        const perpSq = vx * vx + vy * vy - proj * proj;
+        const safeO = obs.radius + bot.radius + 42;
+        if (perpSq < safeO * safeO) return false;
+      }
+
+      for (let i = 0; i < enemySegs.length; i++) {
+        const sr = enemySegs[i];
+        const vx = sr.x - head.x;
+        const vy = sr.y - head.y;
+        const proj = vx * rx + vy * ry;
+        if (proj <= 0 || proj > maxDist) continue;
+        const perpSq = vx * vx + vy * vy - proj * proj;
+        const pad = bot.radius + sr.r + (sr.wormId === playerId ? 74 : 56);
+        if (perpSq < pad * pad) return false;
+      }
+      return true;
+    };
+
+    // 4A. High-value Treasure Chest & Potion Hunting (only when outside player's head safety radius & clear!)
     if (isNearCamera) {
       let bestChest: ChestPickup | null = null;
       let bestChestD2 = 340 * 340;
       for (let i = 0; i < this.chests.length; i++) {
         const ch = this.chests[i];
         if (!ch.alive) continue;
+        if (isPointInPlayerHeadSafety(ch.x, ch.y, 0.95)) continue;
         const dx = ch.x - head.x;
         const dy = ch.y - head.y;
         const d2 = dx * dx + dy * dy;
@@ -2631,11 +2882,18 @@ export class WormsGameEngine {
       }
       if (bestChest) {
         const ang = Math.atan2(bestChest.y - head.y, bestChest.x - head.x);
-        bot.targetAngle = ang;
-        if (bestChestD2 > 80 * 80 && bot.mass > 32 && Math.abs(normalizeAngle(ang - bot.angle)) < 0.55) {
-          bot.aiBoostTimer = 0.26;
+        if (isHeadingSafe(ang, Math.min(260, Math.sqrt(bestChestD2) + 40))) {
+          bot.targetAngle = ang;
+          if (
+            bestChestD2 > 80 * 80 &&
+            bot.mass > 32 &&
+            Math.abs(normalizeAngle(ang - bot.angle)) < 0.55 &&
+            enemySegs.length < 4
+          ) {
+            bot.aiBoostTimer = 0.26;
+          }
+          return;
         }
-        return;
       }
 
       let bestPotion: PotionPickup | null = null;
@@ -2644,6 +2902,7 @@ export class WormsGameEngine {
         const p = this.potions[i];
         if (!p.alive) continue;
         if (p.type === 'zoom' || p.type === 'radar') continue; // Bots don't need camera/radar
+        if (isPointInPlayerHeadSafety(p.x, p.y, 0.95)) continue;
         const dx = p.x - head.x;
         const dy = p.y - head.y;
         const d2 = dx * dx + dy * dy;
@@ -2653,15 +2912,23 @@ export class WormsGameEngine {
         }
       }
       if (bestPotion) {
-        bot.targetAngle = Math.atan2(bestPotion.y - head.y, bestPotion.x - head.x);
-        if (bestPotionD2 < 230 * 230 && bestPotionD2 > 70 * 70 && bot.mass > 36) {
-          bot.aiBoostTimer = 0.22;
+        const ang = Math.atan2(bestPotion.y - head.y, bestPotion.x - head.x);
+        if (isHeadingSafe(ang, Math.min(240, Math.sqrt(bestPotionD2) + 40))) {
+          bot.targetAngle = ang;
+          if (
+            bestPotionD2 < 230 * 230 &&
+            bestPotionD2 > 70 * 70 &&
+            bot.mass > 36 &&
+            enemySegs.length < 4
+          ) {
+            bot.aiBoostTimer = 0.22;
+          }
+          return;
         }
-        return;
       }
     }
 
-    // 4B. Scan food, coins & freshly dropped corpse piles (squared-dist fast path)
+    // 4B. Scan food, coins & freshly dropped corpse piles (skip items inside player head safety radius!)
     const searchR = isCautious ? 390 : 460;
     const foods = this.foodGrid.query(head.x, head.y, searchR, this.queryFoods);
     let bestCorpse: FoodItem | null = null;
@@ -2674,6 +2941,8 @@ export class WormsGameEngine {
     for (let i = 0; i < foodCap; i++) {
       const f = foods[i];
       if (!f.alive) continue;
+      // Avoid diving in front of the player's mouth for food or corpses
+      if (isPointInPlayerHeadSafety(f.x, f.y, 0.96)) continue;
       const dx = f.x - head.x;
       const dy = f.y - head.y;
       const d2 = dx * dx + dy * dy;
@@ -2687,7 +2956,6 @@ export class WormsGameEngine {
         }
       }
       const weight = f.isBigCoin ? 11 : f.isCoin ? 6.8 : f.isCorpse ? 4.8 : 1;
-      // Bonus for food already aligned with heading (smooth human-like sweeping arcs!)
       const sc = f.value * weight * invDist;
       if (sc > bestFoodScore) {
         bestFoodScore = sc;
@@ -2695,26 +2963,30 @@ export class WormsGameEngine {
       }
     }
 
-    // Corpse feast frenzy with smart greedy-rival ambush check
+    // Corpse feast frenzy — ONLY rush if the path is genuinely clear of rival bodies & player's head!
     if (bestCorpse && bestCorpseScore > 0.14) {
       const ang = Math.atan2(bestCorpse.y - head.y, bestCorpse.x - head.x);
-      bot.targetAngle = ang;
-      if (
-        bestCorpseD2 > 68 * 68 &&
-        bestCorpseD2 < 390 * 390 &&
-        bot.mass > 26 &&
-        Math.abs(normalizeAngle(ang - bot.angle)) < 0.72
-      ) {
-        bot.aiBoostTimer = 0.3 + Math.random() * 0.22;
+      if (isHeadingSafe(ang, Math.min(260, Math.sqrt(bestCorpseD2) + 45))) {
+        bot.targetAngle = ang;
+        if (
+          bestCorpseD2 > 85 * 85 &&
+          bestCorpseD2 < 360 * 360 &&
+          bot.mass > 30 &&
+          Math.abs(normalizeAngle(ang - bot.angle)) < 0.48 &&
+          enemySegs.length < 4
+        ) {
+          bot.aiBoostTimer = 0.24 + Math.random() * 0.18;
+        }
+        return;
       }
-      return;
     }
 
-    // 4C. Pro Combat Maneuvers: Tightening Orbital Coil + Parallel Race & Snap Cut-Off
-    if (isNearCamera && bot.mass > 26 && (isAggressive || bot.mass > 140 || skill > 0.78)) {
+    // 4C. Smart Combat Maneuvers: Safe Orbital Coil + Disciplined Parallel Race & Cut-Off
+    // Prioritizes open-area navigation over suicidal head-on approaches toward the player
+    if (isNearCamera && bot.mass > 36 && (isAggressive || bot.mass > 165 || skill > 0.85)) {
       let bestTarget: WormEntity | null = null;
       let bestPriority = -1;
-      const huntRange = 540 + bot.radius * 4.2;
+      const huntRange = 520 + bot.radius * 4.0;
       const huntRange2 = huntRange * huntRange;
 
       for (let i = 0; i < this.worms.length; i++) {
@@ -2724,14 +2996,16 @@ export class WormsGameEngine {
         const dx = ch.x - head.x;
         const dy = ch.y - head.y;
         const d2 = dx * dx + dy * dy;
-        if (d2 > huntRange2 || d2 < 64 * 64) continue;
+        const minEngageDist = cand.isPlayer ? playerHeadSafetyR * 1.15 : 135;
+        if (d2 > huntRange2 || d2 < minEngageDist * minEngageDist) continue;
 
         const dist = Math.sqrt(d2);
         let priority = (huntRange - dist) / huntRange;
-        if (cand.isPlayer) priority *= 1.48; // Active rival pressure on player!
-        if (cand.mass < bot.mass * 0.52 && bot.mass > 140) priority *= 1.45; // Coil opportunity
-        if (cand.mass > bot.mass * 2.5 && isAggressive) priority *= 1.2; // Giant slayer cut-off!
-        if (cand.boosting) priority *= 1.12; // Easier to bait/cut off a boosting worm
+        // Favor battling other bots in open space instead of swarming directly toward the player's head
+        if (cand.isPlayer) priority *= 0.68;
+        if (cand.mass < bot.mass * 0.5 && bot.mass > 150) priority *= 1.45;
+        if (cand.mass > bot.mass * 2.5 && isAggressive && enemySegs.length < 5) priority *= 1.08;
+        if (cand.boosting) priority *= 1.05;
 
         if (priority > bestPriority) {
           bestPriority = priority;
@@ -2745,99 +3019,152 @@ export class WormsGameEngine {
         const dy = th.y - head.y;
         const distToTarget = Math.sqrt(dx * dx + dy * dy);
 
-        // Maneuver 1: Adaptive Tightening Orbital Coil Trap around smaller prey
-        if (bot.mass > 140 && bestTarget.mass < bot.mass * 0.48 && distToTarget < 245) {
+        // Maneuver 1: Safe Tightening Orbital Coil Trap around smaller prey
+        if (
+          bot.mass > 155 &&
+          bestTarget.mass < bot.mass * 0.45 &&
+          distToTarget < 280 &&
+          (!bestTarget.isPlayer || distToTarget > playerHeadSafetyR * 1.05)
+        ) {
           const toPrey = Math.atan2(dy, dx);
           const orbitDir = (bot.id & 1) === 0 ? 1 : -1;
-          // Gradually tighten radius as bot gets bigger so prey loses all escape space
-          const tightenR = clamp(102 + bestTarget.radius * 1.9, 98, 155);
-          const radialBias = clamp((distToTarget - tightenR) / 78, -0.52, 0.55);
-          bot.targetAngle = normalizeAngle(toPrey + orbitDir * (Math.PI * 0.47 - radialBias));
-          if (bot.mass > 170 && distToTarget > tightenR + 18) {
-            bot.aiBoostTimer = 0.28;
+          const minOrbitR = bestTarget.isPlayer ? playerHeadSafetyR : 120;
+          const tightenR = clamp(128 + bestTarget.radius * 2.2, minOrbitR, 260);
+          const radialBias = clamp((distToTarget - tightenR) / 86, -0.45, 0.48);
+          const orbitAng = normalizeAngle(toPrey + orbitDir * (Math.PI * 0.48 - radialBias));
+          if (isHeadingSafe(orbitAng, 185)) {
+            bot.targetAngle = orbitAng;
+            if (bot.mass > 190 && distToTarget > tightenR + 32) {
+              bot.aiBoostTimer = 0.22;
+            }
+            return;
           }
-          return;
         }
 
-        // Maneuver 2: Parallel Race & Sharp Snap Cut-Off across rival's nose!
+        // Maneuver 2: Parallel Race & Disciplined Cut-Off (only with wide safe forward lead!)
         const tCos = Math.cos(bestTarget.angle);
         const tSin = Math.sin(bestTarget.angle);
-        // Project my head into rival's local frame (fwd = ahead of rival nose, lat = side offset)
         const relX = head.x - th.x;
         const relY = head.y - th.y;
         const fwd = relX * tCos + relY * tSin;
         const lat = relX * -tSin + relY * tCos;
         const absLat = Math.abs(lat);
         const sideSign = lat >= 0 ? 1 : -1;
+        const minSafeLead =
+          (bestTarget.isPlayer ? playerHeadSafetyR * 0.85 : 78) +
+          bestTarget.radius * 2.4 +
+          bot.radius * 1.4;
+        const minSafeLat =
+          (bestTarget.isPlayer ? 115 : 68) + bestTarget.radius * 1.6 + bot.radius * 1.2;
 
-        if (fwd > 26 && fwd < 165 && absLat > 34 && absLat < 165) {
-          // We are ALREADY slightly ahead and to the side -> SNAP 82° across their nose!
-          const cutAngle = normalizeAngle(bestTarget.angle - sideSign * 1.42);
-          bot.targetAngle = cutAngle;
-          if (bot.mass > 28) {
-            bot.aiBoostTimer = 0.36;
+        if (fwd > minSafeLead && fwd < minSafeLead + 140 && absLat > minSafeLat && absLat < 240) {
+          const cutAngle = normalizeAngle(bestTarget.angle - sideSign * 1.08);
+          if (isHeadingSafe(cutAngle, 210)) {
+            bot.targetAngle = cutAngle;
+            if (bot.mass > 38 && Math.abs(normalizeAngle(cutAngle - bot.angle)) < 0.5) {
+              bot.aiBoostTimer = 0.24;
+            }
+            return;
           }
-          return;
         }
 
-        if (fwd > -110 && fwd <= 26 && absLat > 42 && absLat < 185 && bot.mass > 34) {
-          // Racing side-by-side -> accelerate slightly ahead & parallel to overtake nose first!
+        if (
+          fwd > -90 &&
+          fwd <= minSafeLead &&
+          absLat > minSafeLat &&
+          absLat < 260 &&
+          bot.mass > 44
+        ) {
+          // Racing side-by-side: stay parallel at a wide safe lateral offset outside safety radius
+          const safeOffset = Math.max(bestTarget.isPlayer ? playerHeadSafetyR * 0.95 : 112, minSafeLat + 40);
           const overtakeX = clamp(
-            th.x + tCos * (115 + bestTarget.radius * 2) + -tSin * sideSign * 78,
-            -HALF_WORLD + 200,
-            HALF_WORLD - 200
+            th.x + tCos * (185 + bestTarget.radius * 2.4) + -tSin * sideSign * safeOffset,
+            -HALF_WORLD + 220,
+            HALF_WORLD - 220
           );
           const overtakeY = clamp(
-            th.y + tSin * (115 + bestTarget.radius * 2) + tCos * sideSign * 78,
-            -HALF_WORLD + 200,
-            HALF_WORLD - 200
+            th.y + tSin * (185 + bestTarget.radius * 2.4) + tCos * sideSign * safeOffset,
+            -HALF_WORLD + 220,
+            HALF_WORLD - 220
           );
           const raceAng = Math.atan2(overtakeY - head.y, overtakeX - head.x);
-          bot.targetAngle = raceAng;
-          if (Math.abs(normalizeAngle(raceAng - bot.angle)) < 0.72) {
-            bot.aiBoostTimer = 0.34;
+          if (isHeadingSafe(raceAng, 200)) {
+            bot.targetAngle = raceAng;
+            if (Math.abs(normalizeAngle(raceAng - bot.angle)) < 0.42) {
+              bot.aiBoostTimer = 0.22;
+            }
+            return;
           }
-          return;
         }
 
-        // Maneuver 3: Predictive lead-time intercept towards target's future lane
-        const targetSpeed = BASE_SPEED * (bestTarget.boosting ? BOOST_MULT : 1);
-        const myBoostSpeed = BASE_SPEED * BOOST_MULT;
-        const tti = clamp(distToTarget / myBoostSpeed, 0.24, 0.98);
-        const leadDist = targetSpeed * tti + bestTarget.radius * 2.6;
-        const interceptX = clamp(
-          th.x + tCos * leadDist,
-          -HALF_WORLD + 200,
-          HALF_WORLD - 200
-        );
-        const interceptY = clamp(
-          th.y + tSin * leadDist,
-          -HALF_WORLD + 200,
-          HALF_WORLD - 200
-        );
-        const interceptAngle = Math.atan2(interceptY - head.y, interceptX - head.x);
-        bot.targetAngle = interceptAngle;
-
-        const alignErr = Math.abs(normalizeAngle(interceptAngle - bot.angle));
-        if (distToTarget < 370 && alignErr < 0.58 && bot.mass > 34) {
-          bot.aiBoostTimer = 0.32 + Math.random() * 0.22;
+        // Maneuver 3: Safe wide flanking intercept (never steer directly at player's nose)
+        if (!bestTarget.isPlayer || (absLat > minSafeLat && fwd > 0)) {
+          const targetSpeed = BASE_SPEED * (bestTarget.boosting ? BOOST_MULT : 1);
+          const myBoostSpeed = BASE_SPEED * BOOST_MULT;
+          const tti = clamp(distToTarget / myBoostSpeed, 0.36, 0.98);
+          const leadDist =
+            targetSpeed * tti +
+            bestTarget.radius * 3.8 +
+            (bestTarget.isPlayer ? playerHeadSafetyR * 0.75 : 85);
+          const flankPad = bestTarget.isPlayer ? playerHeadSafetyR * 0.65 : 82;
+          const interceptX = clamp(
+            th.x + tCos * leadDist + -tSin * sideSign * flankPad,
+            -HALF_WORLD + 220,
+            HALF_WORLD - 220
+          );
+          const interceptY = clamp(
+            th.y + tSin * leadDist + tCos * sideSign * flankPad,
+            -HALF_WORLD + 220,
+            HALF_WORLD - 220
+          );
+          const interceptAngle = Math.atan2(interceptY - head.y, interceptX - head.x);
+          if (
+            !isPointInPlayerHeadSafety(interceptX, interceptY, 1.0) &&
+            isHeadingSafe(interceptAngle, 220)
+          ) {
+            bot.targetAngle = interceptAngle;
+            return;
+          }
         }
+      }
+    }
+
+    // 4D. Open-area food/coin sweep (or smooth curve toward spacious uncontested arena zones)
+    if (bestFood) {
+      const foodAng = Math.atan2(bestFood.y - head.y, bestFood.x - head.x);
+      if (isHeadingSafe(foodAng, 165)) {
+        bot.targetAngle = foodAng;
         return;
       }
     }
 
-    // 4D. Efficient food/coin sweep (or smooth curve toward rich mid-arena)
-    if (bestFood) {
-      bot.targetAngle = Math.atan2(bestFood.y - head.y, bestFood.x - head.x);
+    const centerBias = Math.atan2(-head.y, -head.x);
+    const drift = isCautious ? 0.68 : 1.02;
+    const candidateWander = normalizeAngle(
+      bot.aiWanderAngle +
+        (Math.random() - 0.5) * drift +
+        normalizeAngle(centerBias - bot.aiWanderAngle) * 0.16
+    );
+    if (isHeadingSafe(candidateWander, 175)) {
+      bot.aiWanderAngle = candidateWander;
+      bot.targetAngle = candidateWander;
     } else {
-      const centerBias = Math.atan2(-head.y, -head.x);
-      const drift = isCautious ? 0.68 : 1.02;
-      bot.aiWanderAngle = normalizeAngle(
-        bot.aiWanderAngle +
-          (Math.random() - 0.5) * drift +
-          normalizeAngle(centerBias - bot.aiWanderAngle) * 0.16
-      );
-      bot.targetAngle = bot.aiWanderAngle;
+      // Pick the widest safe heading around the bot if current drift leads toward a body or player head
+      let bestAng = bot.angle;
+      let foundSafe = false;
+      for (let i = 0; i < this.aiRayOffsets.length; i++) {
+        const testAng = normalizeAngle(bot.angle + this.aiRayOffsets[i]);
+        if (isHeadingSafe(testAng, 200)) {
+          bestAng = testAng;
+          foundSafe = true;
+          break;
+        }
+      }
+      if (!foundSafe && pHead) {
+        bestAng = Math.atan2(head.y - pHead.y, head.x - pHead.x);
+      }
+      bot.aiWanderAngle = bestAng;
+      bot.targetAngle = bestAng;
     }
   }
 
