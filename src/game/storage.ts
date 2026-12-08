@@ -123,6 +123,9 @@ export function createDefaultSave(): PlayerSave {
   const now = Date.now();
   return {
     nickname: 'Player_' + String(Math.floor(1000 + Math.random() * 8999)),
+    countryFlag: '🌐',
+    playerBio: 'Arena Challenger',
+    avatarFrame: 'gold',
     level: 1,
     xp: 0,
     coins: 750, // friendly starter coins to try skin upgrades & customizations

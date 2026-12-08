@@ -258,6 +258,9 @@ export class WormsGameEngine {
   private chests: ChestPickup[] = [];
   private obstacles: Obstacle[] = [];
   private ambientLeaders: AmbientLeader[] = [];
+  private nameDeck: string[] = [];
+  private nameDeckIdx = 0;
+  private baseArenaPop = 124;
 
   private foodGrid = new SpatialGrid<FoodItem>(140);
   private segGrid = new SpatialGrid<SegRef>(120);
@@ -451,24 +454,6 @@ export class WormsGameEngine {
         this.emitPerfTick();
         if (!this.paused && !this.awaitingRevive) {
           this.reportAdaptiveFps(windowFps);
-          const lowThreshold = this.save.settings.fpsCap30 ? 18 : 24;
-          if (!this.autoLowPerf && windowFps < lowThreshold) {
-            this.autoLowStreak += windowFps < 15 ? 2 : 1;
-            if (this.autoLowStreak >= 2) {
-              this.autoLowPerf = true;
-              this.lowPerfMode = true;
-              this.dpr = 1;
-              this.targetBotCount = Math.min(this.targetBotCount, 14);
-              this.targetFoodCount = Math.min(this.targetFoodCount, 200);
-              this.maxParticles = Math.min(this.maxParticles, 20);
-              this.trailPool.setBudget(26);
-              // Automatically engage 30FPS frame-skip cap if struggling badly
-              this.renderLoop.setTargetFps(30);
-              this.syncRendererDimensions();
-            }
-          } else if (windowFps >= lowThreshold + 6) {
-            this.autoLowStreak = 0;
-          }
         }
       },
     });
@@ -518,8 +503,6 @@ export class WormsGameEngine {
     const q = s.quality;
     const rawDpr = window.devicePixelRatio || 1;
     const resScale = clamp(s.resolutionScale ?? 1, 0.75, 2.0);
-    const devMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
-    const isLowRamPhone = typeof devMem === 'number' && devMem <= 4;
     const isTouchDevice =
       typeof window !== 'undefined' &&
       ('ontouchstart' in window || (navigator.maxTouchPoints || 0) > 0);
@@ -533,8 +516,12 @@ export class WormsGameEngine {
             ? 0.55
             : 1;
 
-    if (q === 'low' || this.autoLowPerf || (q === 'balanced' && isLowRamPhone && isTouchDevice)) {
-      // Optimized specifically for Realme C11, Infinix Smart 9 HD & 1-4GB RAM Android phones
+    // Strictly honor the user's selected graphics preset — never silently downgrade to Low
+    this.autoLowPerf = false;
+    this.autoLowStreak = 0;
+
+    if (q === 'low') {
+      // Optimized specifically for entry-level 1-4GB RAM Android phones
       this.lowPerfMode = true;
       this.dpr = clamp(resScale, 0.75, 1.5);
       this.targetBotCount = 14;
@@ -637,9 +624,15 @@ export class WormsGameEngine {
       }
     }
     if (capChanged) {
-      this.renderLoop.setTargetFps(nextS.fpsCap30 || this.autoLowPerf ? 30 : 0);
+      this.renderLoop.setTargetFps(nextS.fpsCap30 ? 30 : 0);
     }
     if (qualityChanged || highPerfChanged || gfxChanged) {
+      this.autoLowPerf = false;
+      this.autoLowStreak = 0;
+      this.workerAdaptiveScale = 1;
+      this.workerLowFpsStreak = 0;
+      this.workerHighFpsStreak = 0;
+      this.renderBuffer?.resetAdaptiveScale();
       this.applyQualityPreset();
       // Grow particle pool if user raised quality/density mid-match
       while (this.particles.length < this.maxParticles) {
@@ -685,6 +678,14 @@ export class WormsGameEngine {
   }
 
   private reportAdaptiveFps(fps: number): void {
+    // Only allow gentle adaptive resolution scaling on Low preset so Balanced/High/Ultra stay crisp
+    if (this.save.settings.quality !== 'low') {
+      if (this.workerAdaptiveScale < 0.99) {
+        this.workerAdaptiveScale = 1;
+        this.syncRendererDimensions();
+      }
+      return;
+    }
     if (this.renderBuffer) {
       this.renderBuffer.reportWindowFps(fps);
       return;
@@ -829,8 +830,13 @@ export class WormsGameEngine {
     this.awaitingRevive = false;
     this.paused = false;
 
-    const keptMass = Math.max(25, this.player.mass);
-    const keptCoins = this.player.coins;
+    // Randomly lower points by 40% to 60% on rebirth (never more than 60%)
+    const lossPct = 0.4 + Math.random() * 0.2;
+    const lossLabel = Math.round(lossPct * 100);
+    const keptMass = Math.max(15, Math.floor(this.player.mass * (1 - lossPct)));
+    const keptCoins = this.isCoinMode
+      ? Math.max(0, Math.floor(this.player.coins * (1 - lossPct)))
+      : this.player.coins;
     const angle = this.player.angle;
     const spawn = this.findSafeSpawn(260);
     const segCount = this.massToSegmentCount(keptMass);
@@ -856,6 +862,7 @@ export class WormsGameEngine {
     this.renderLoop.markDirty();
     soundEngine.playPotion();
     this.spawnBurst(spawn.x, spawn.y, '#5cff47', 16, false);
+    this.spawnPopup(spawn.x, spawn.y - 26, `REBIRTH! -${lossLabel}% PTS`, '#ffe838', 1.3);
   }
 
   start(): void {
@@ -966,10 +973,14 @@ export class WormsGameEngine {
     }
     this.worms = [this.player];
 
-    // Create ambient distant leaderboard titans (gives the authentic 120-worm arena scale)
+    // Shuffle fresh unique real player names for every match and pick arena size <= 130
+    this.shuffleNameDeck();
+    this.baseArenaPop = 96 + Math.floor(Math.random() * 35); // 96..130 snakes
+
+    // Create ambient distant leaderboard titans with fresh names every match
     this.ambientLeaders = [];
-    const titanNames = ['Crow', 'Anomaly', 'Mohamadsyahrul', 'Coyote', 'Richard Murphy', 'Charles Thomas'];
-    titanNames.forEach((name, idx) => {
+    for (let idx = 0; idx < 6; idx++) {
+      const name = this.nextUniqueBotName();
       const base = this.isCoinMode
         ? 110 + (6 - idx) * 9
         : [145000, 98000, 74000, 52000, 31000, 14500][idx];
@@ -978,7 +989,7 @@ export class WormsGameEngine {
         score: base + Math.floor(Math.random() * (this.isCoinMode ? 12 : 4500)),
         growthPerSec: this.isCoinMode ? 0.15 + Math.random() * 0.25 : 40 + Math.random() * 80,
       });
-    });
+    }
 
     // Spawn live AI bots with diverse sizes & skins
     for (let i = 0; i < this.targetBotCount; i++) {
@@ -1193,12 +1204,48 @@ export class WormsGameEngine {
       }
     }
     const skin = WORM_SKINS[Math.floor(Math.random() * WORM_SKINS.length)];
-    const name = BOT_NAMES[Math.floor(Math.random() * BOT_NAMES.length)];
+    const name = this.nextUniqueBotName();
     const tier = Math.random();
     let mass = 20 + Math.random() * 140;
     if (initial && tier > 0.88) mass = 1200 + Math.random() * 4200;
     else if (initial && tier > 0.6) mass = 240 + Math.random() * 820;
     this.worms.push(this.createWorm(name, false, skin, pos.x, pos.y, mass));
+  }
+
+  private shuffleNameDeck(): void {
+    const deck = BOT_NAMES.slice();
+    for (let i = deck.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = deck[i];
+      deck[i] = deck[j];
+      deck[j] = tmp;
+    }
+    this.nameDeck = deck;
+    this.nameDeckIdx = 0;
+  }
+
+  private nextUniqueBotName(): string {
+    const used = new Set<string>();
+    const playerLower = (this.save.nickname || '').trim().toLowerCase();
+    if (playerLower) used.add(playerLower);
+    for (let i = 0; i < this.ambientLeaders.length; i++) {
+      used.add(this.ambientLeaders[i].name.toLowerCase());
+    }
+    for (let i = 0; i < this.worms.length; i++) {
+      used.add(this.worms[i].name.toLowerCase());
+    }
+
+    for (let attempt = 0; attempt < BOT_NAMES.length + 4; attempt++) {
+      if (this.nameDeckIdx >= this.nameDeck.length) {
+        this.shuffleNameDeck();
+      }
+      const candidate = this.nameDeck[this.nameDeckIdx++];
+      if (candidate && !used.has(candidate.toLowerCase())) {
+        return candidate;
+      }
+    }
+    const base = BOT_NAMES[Math.floor(Math.random() * BOT_NAMES.length)] || 'Player';
+    return `${base}${10 + Math.floor(Math.random() * 89)}`;
   }
 
   private spawnRandomFood(isCoin: boolean): void {
@@ -1712,10 +1759,10 @@ export class WormsGameEngine {
       const sens = clamp(this.save.settings.joystickSensitivity ?? 1, 0.4, 2.0);
       const isJoyPlayer = worm.isPlayer && this.joystickActive && this.joystickMag > 0.01;
       const joyTurnCapMult = isJoyPlayer
-        ? clamp(0.62 + 0.38 * this.joystickMag, 0.62, 1.0) * clamp(0.84 + 0.16 * sens, 0.8, 1.16)
+        ? clamp(0.86 + 0.14 * this.joystickMag, 0.86, 1.0) * clamp(0.92 + 0.12 * sens, 0.88, 1.18)
         : 1;
       const joySmoothMult = isJoyPlayer
-        ? clamp(0.45 + 0.55 * this.joystickMag, 0.45, 1.0) * (0.55 + 0.65 * sens)
+        ? clamp(0.82 + 0.28 * this.joystickMag, 0.82, 1.1) * clamp(0.85 + 0.35 * sens, 0.78, 1.45)
         : 1;
       const maxTurnSpeed =
         (hasMobility ? MOBILITY_TURN_SPEED_RAD : MAX_TURN_SPEED_RAD) *
@@ -3364,7 +3411,8 @@ export class WormsGameEngine {
     list.sort((a, b) => b.score - a.score);
 
     const playerIdx = list.findIndex((e) => e.isPlayer);
-    const total = 120 + (this.worms.length % 9);
+    const liveDelta = this.worms.length - (this.targetBotCount + 1);
+    const total = clamp(this.baseArenaPop + liveDelta, Math.max(24, this.worms.length), 130);
     // Map lower ranks cleanly across the 120-worm arena scale
     const realRank = playerIdx >= 0 ? playerIdx + 1 : list.length;
     const scaledRank =
@@ -3725,7 +3773,7 @@ export class WormsGameEngine {
       bloomGlow: Boolean(this.save.settings.bloomGlow) && !this.highPerfMode,
       dynamicShadows: Boolean(this.save.settings.dynamicShadows) && !this.highPerfMode,
       ambientLighting: Boolean(this.save.settings.ambientLighting) && !this.highPerfMode,
-      solidFloor: this.workerAdaptiveScale <= 0.62,
+      solidFloor: this.save.settings.quality === 'low' && this.workerAdaptiveScale <= 0.62,
       themeBg: this.themeBgColor,
       foods: foodsBuf,
       foodCount,
@@ -3821,7 +3869,8 @@ export class WormsGameEngine {
   private handleCanvasTouchStart = (e: TouchEvent): void => {
     this.lastTouchInputMs = performance.now();
     const preset = this.save.settings.controlPreset;
-    if (preset === 'joystick' || preset === 'floating') return;
+    if (preset === 'joystick' || preset === 'floating' || preset === 'tap') return;
+    if (e.cancelable) e.preventDefault();
     soundEngine.unlock();
     const now = this.lastTouchInputMs;
     if (now - this.lastTouchTapMs < 290) {
@@ -3843,7 +3892,9 @@ export class WormsGameEngine {
 
   private handleCanvasTouchMove = (e: TouchEvent): void => {
     const preset = this.save.settings.controlPreset;
-    if (preset === 'joystick' || preset === 'floating') return;
+    if (preset === 'joystick' || preset === 'floating' || preset === 'tap') return;
+    if (e.cancelable) e.preventDefault();
+    this.lastTouchInputMs = performance.now();
     const t = e.touches[0];
     if (t) {
       const pt = this.mapClientToStage(t.clientX, t.clientY);
@@ -3855,7 +3906,7 @@ export class WormsGameEngine {
 
   private handleCanvasTouchEnd = (e: TouchEvent): void => {
     const preset = this.save.settings.controlPreset;
-    if (preset === 'joystick' || preset === 'floating') return;
+    if (preset === 'joystick' || preset === 'floating' || preset === 'tap') return;
     if (e.touches.length === 0) {
       this.doubleTapBoostActive = false;
       this.touchBoost = false;
@@ -3872,9 +3923,10 @@ export class WormsGameEngine {
     this.canvas.addEventListener('mousemove', this.handleMouseMove);
     this.canvas.addEventListener('mousedown', this.handleMouseDown);
     window.addEventListener('mouseup', this.handleMouseUp);
-    this.canvas.addEventListener('touchstart', this.handleCanvasTouchStart, { passive: true });
-    this.canvas.addEventListener('touchmove', this.handleCanvasTouchMove, { passive: true });
+    this.canvas.addEventListener('touchstart', this.handleCanvasTouchStart, { passive: false });
+    this.canvas.addEventListener('touchmove', this.handleCanvasTouchMove, { passive: false });
     this.canvas.addEventListener('touchend', this.handleCanvasTouchEnd, { passive: true });
+    this.canvas.addEventListener('touchcancel', this.handleCanvasTouchEnd, { passive: true });
   }
 
   private unbindEvents(): void {
@@ -3888,5 +3940,6 @@ export class WormsGameEngine {
     this.canvas.removeEventListener('touchstart', this.handleCanvasTouchStart);
     this.canvas.removeEventListener('touchmove', this.handleCanvasTouchMove);
     this.canvas.removeEventListener('touchend', this.handleCanvasTouchEnd);
+    this.canvas.removeEventListener('touchcancel', this.handleCanvasTouchEnd);
   }
 }

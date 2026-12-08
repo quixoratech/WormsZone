@@ -169,6 +169,9 @@ export interface PlayerStats {
 
 export interface PlayerSave {
   nickname: string;
+  countryFlag?: string;
+  playerBio?: string;
+  avatarFrame?: 'gold' | 'emerald' | 'cyber' | 'royal' | 'crimson' | 'rainbow';
   level: number;
   xp: number;
   coins: number;

@@ -124,12 +124,10 @@ export class OnlineArenaRenderer {
           : gs.particleDensity === 'low'
             ? 0.55
             : 1;
-    const devMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
     const isTouch =
       typeof window !== 'undefined' &&
       ('ontouchstart' in window || (navigator.maxTouchPoints || 0) > 0);
-    this.lowPerfMode =
-      q === 'low' || (q === 'balanced' && isTouch && typeof devMem === 'number' && devMem <= 4);
+    this.lowPerfMode = q === 'low';
     const baseDpr = this.lowPerfMode
       ? 1
       : q === 'ultra'
@@ -163,7 +161,10 @@ export class OnlineArenaRenderer {
       onFpsWindow: (windowFps) => {
         this.smoothedFps = windowFps;
         this.emitPerfTick();
-        this.renderBuffer.reportWindowFps(windowFps);
+        const curQ = this.save.settings.quality;
+        if (curQ === 'low') {
+          this.renderBuffer.reportWindowFps(windowFps);
+        }
       },
     });
 
@@ -768,7 +769,13 @@ export class OnlineArenaRenderer {
       this.viewW = Math.max(320, Math.floor(rect?.width || window.innerWidth));
       this.viewH = Math.max(240, Math.floor(rect?.height || window.innerHeight));
     }
-    this.renderBuffer.configure(this.viewW, this.viewH, this.dpr, this.lowPerfMode);
+    this.renderBuffer.configure(
+      this.viewW,
+      this.viewH,
+      this.dpr,
+      this.lowPerfMode,
+      this.save.settings.antiAliasing !== false
+    );
     this.renderLoop.markDirty();
   };
 
@@ -789,6 +796,29 @@ export class OnlineArenaRenderer {
 
   private handleMouseUp = (): void => {
     this.pointerBoost = false;
+  };
+
+  private handleCanvasTouch = (e: TouchEvent): void => {
+    const preset = this.save.settings.controlPreset;
+    if (preset === 'joystick' || preset === 'floating' || preset === 'tap') return;
+    if (e.cancelable) e.preventDefault();
+    this.lastTouchMs = performance.now();
+    const t = e.touches[0];
+    if (t) {
+      const pt = this.mapClientToStage(t.clientX, t.clientY);
+      const dx = pt.x - this.viewW / 2;
+      const dy = pt.y - this.viewH / 2;
+      if (dx * dx + dy * dy > 16) {
+        this.targetAngle = Math.atan2(dy, dx);
+      }
+    }
+    this.touchBoost = e.touches.length >= 2;
+  };
+
+  private handleCanvasTouchEnd = (e: TouchEvent): void => {
+    const preset = this.save.settings.controlPreset;
+    if (preset === 'joystick' || preset === 'floating' || preset === 'tap') return;
+    if (e.touches.length < 2) this.touchBoost = false;
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
@@ -821,6 +851,10 @@ export class OnlineArenaRenderer {
     this.canvas.addEventListener('mousemove', this.handleMouseMove);
     this.canvas.addEventListener('mousedown', this.handleMouseDown);
     window.addEventListener('mouseup', this.handleMouseUp);
+    this.canvas.addEventListener('touchstart', this.handleCanvasTouch, { passive: false });
+    this.canvas.addEventListener('touchmove', this.handleCanvasTouch, { passive: false });
+    this.canvas.addEventListener('touchend', this.handleCanvasTouchEnd, { passive: true });
+    this.canvas.addEventListener('touchcancel', this.handleCanvasTouchEnd, { passive: true });
   }
 
   private unbindEvents(): void {
@@ -831,5 +865,9 @@ export class OnlineArenaRenderer {
     this.canvas.removeEventListener('mousemove', this.handleMouseMove);
     this.canvas.removeEventListener('mousedown', this.handleMouseDown);
     window.removeEventListener('mouseup', this.handleMouseUp);
+    this.canvas.removeEventListener('touchstart', this.handleCanvasTouch);
+    this.canvas.removeEventListener('touchmove', this.handleCanvasTouch);
+    this.canvas.removeEventListener('touchend', this.handleCanvasTouchEnd);
+    this.canvas.removeEventListener('touchcancel', this.handleCanvasTouchEnd);
   }
 }

@@ -17,21 +17,24 @@ export interface MobileControlsProps {
   onBoostChange: (active: boolean) => void;
 }
 
-const DEFAULT_MAX_RADIUS = 46;
-const DEFAULT_DEADZONE = 0.08;
-const BASE_DIAMETER = 116;
+const DEFAULT_MAX_RADIUS = 44;
+const DEFAULT_DEADZONE = 0.06;
+const BASE_DIAMETER = 112;
 const BASE_HALF = BASE_DIAMETER / 2;
+/** Distance multiplier beyond which the floating base smoothly follows the thumb for instant 180° turns. */
+const LEASH_RATIO = 1.15;
 
 const SUPPORTS_POINTER =
   typeof window !== 'undefined' && typeof window.PointerEvent !== 'undefined';
 
 /**
- * Professional Worms Zone.io-inspired mobile control layer:
- * - Dynamic floating analog joystick on the left 65% of the screen (stationary base on drag)
- * - Fixed analog joystick preset option
- * - Independent multitouch circular BOOST button inside mobile safe areas
- * - Zero React re-renders during drag/boost (updates DOM transforms directly via refs)
- * - Legacy Android 5 touch fallback when PointerEvent is unavailable
+ * Silky-smooth Worms Zone.io mobile control layer:
+ * - Soft-follow floating analog joystick (instant 180° reversal with tiny thumb flick)
+ * - Cached fixed joystick center (zero getBoundingClientRect reflows per move frame)
+ * - Window-level active pointer tracking (immune to Android WebView lostpointercapture drops)
+ * - Adaptive low-pass filter to eliminate noisy Android digitizer stepping without input lag
+ * - Authentic thin orange Worms Zone steering ring + double-chevron orange boost ring
+ * - Independent multitouch BOOST button inside safe areas
  */
 export function MobileControls({
   controlPreset,
@@ -54,12 +57,15 @@ export function MobileControls({
   const fixedArrowRef = useRef<HTMLDivElement | null>(null);
 
   const boostBtnRef = useRef<HTMLButtonElement | null>(null);
+  const tapBoostZoneRef = useRef<HTMLDivElement | null>(null);
 
   // Active pointer / touch IDs (independent for rock-solid multitouch)
   const joyIdRef = useRef<number | null>(null);
   const boostIdRef = useRef<number | null>(null);
   const originStageRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const fixedCenterClientRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const lastAngleRef = useRef<number>(0);
+  const smoothVecRef = useRef<{ x: number; y: number; init: boolean }>({ x: 0, y: 0, init: false });
 
   // Keep latest callbacks/props in refs so listeners never churn or duplicate
   const propsRef = useRef({
@@ -81,7 +87,6 @@ export function MobileControls({
 
   const clientToStage = useCallback((clientX: number, clientY: number) => {
     if (propsRef.current.isRotated) {
-      // Root stage is rotated +90deg clockwise
       return { x: clientY, y: window.innerWidth - clientX };
     }
     return { x: clientX, y: clientY };
@@ -94,13 +99,19 @@ export function MobileControls({
     return { dx: pdx, dy: pdy };
   }, []);
 
+  const positionFloatBase = useCallback((stageX: number, stageY: number) => {
+    const base = floatBaseRef.current;
+    if (!base) return;
+    base.style.transform = `translate3d(${stageX - BASE_HALF}px, ${stageY - BASE_HALF}px, 0)`;
+  }, []);
+
   const setFloatVisible = useCallback((visible: boolean, stageX = 0, stageY = 0) => {
     const base = floatBaseRef.current;
     if (!base) return;
     if (visible) {
       base.style.visibility = 'visible';
       base.style.opacity = '1';
-      base.style.transform = `translate3d(${stageX - BASE_HALF}px, ${stageY - BASE_HALF}px, 0) scale(1)`;
+      base.style.transform = `translate3d(${stageX - BASE_HALF}px, ${stageY - BASE_HALF}px, 0)`;
     } else {
       base.style.opacity = '0';
       base.style.visibility = 'hidden';
@@ -121,7 +132,7 @@ export function MobileControls({
         else ring.classList.remove('wz-joy-active');
       }
       if (knob) {
-        knob.style.transform = `translate3d(${kx}px, ${ky}px, 0) scale(${active ? 1.05 : 1})`;
+        knob.style.transform = `translate3d(${kx}px, ${ky}px, 0) scale(${active ? 1.06 : 1})`;
       }
       if (arrow) {
         arrow.style.opacity = showArrow ? '1' : '0';
@@ -153,37 +164,51 @@ export function MobileControls({
         onJoystickVector: emit,
       } = propsRef.current;
       const sens = Math.max(0.4, Math.min(2.0, rawSens || 1.0));
-      const effectiveDz = Math.max(0.03, Math.min(0.16, dz / Math.pow(sens, 0.45)));
+      const effectiveDz = Math.max(0.025, Math.min(0.14, dz / Math.pow(sens, 0.45)));
       const dist = Math.hypot(dx, dy);
       const clamped = dist > maxR ? maxR : dist;
-      const angle = dist > 0.001 ? Math.atan2(dy, dx) : lastAngleRef.current;
-      const kx = dist > 0.5 ? Math.cos(angle) * clamped : 0;
-      const ky = dist > 0.5 ? Math.sin(angle) * clamped : 0;
+      const rawAngle = dist > 0.001 ? Math.atan2(dy, dx) : lastAngleRef.current;
+      const kx = dist > 0.4 ? Math.cos(rawAngle) * clamped : 0;
+      const ky = dist > 0.4 ? Math.sin(rawAngle) * clamped : 0;
 
-      // Apply power response curve past deadzone:
-      // sens < 1 => exponent > 1 (precise inner travel), sens > 1 => exponent < 1 (snappy quick-turn)
       const mag = clamped / maxR;
       const pastDeadzone = mag > effectiveDz;
 
       if (pastDeadzone) {
         const t = Math.min(1, Math.max(0, (mag - effectiveDz) / (1 - effectiveDz)));
-        const curvedMag = Math.max(0.03, Math.pow(t, 1 / sens));
-        lastAngleRef.current = angle;
-        emit(Math.cos(angle) * curvedMag, Math.sin(angle) * curvedMag, true);
+        const curvedMag = Math.max(0.08, Math.pow(t, 1 / sens));
+        const targetX = Math.cos(rawAngle) * curvedMag;
+        const targetY = Math.sin(rawAngle) * curvedMag;
+
+        // Adaptive low-pass filter: suppresses micro-jitter on slow curves, instant on fast flicks
+        const sv = smoothVecRef.current;
+        if (!sv.init) {
+          sv.x = targetX;
+          sv.y = targetY;
+          sv.init = true;
+        } else {
+          const delta = Math.hypot(targetX - sv.x, targetY - sv.y);
+          const alpha = delta > 0.35 ? 0.84 : delta > 0.12 ? 0.65 : 0.48;
+          sv.x += (targetX - sv.x) * alpha;
+          sv.y += (targetY - sv.y) * alpha;
+        }
+        const smoothAngle = Math.atan2(sv.y, sv.x);
+        lastAngleRef.current = smoothAngle;
+        emit(sv.x, sv.y, true);
       } else {
-        // Inside deadzone: keep joystick active visually without jittering heading
+        // Hold last steady heading inside deadzone without snapping or jitter
         emit(0, 0, true);
       }
 
       if (isFixed) {
-        setFixedVisual(true, kx, ky, angle, pastDeadzone);
+        setFixedVisual(true, kx, ky, rawAngle, pastDeadzone);
       } else {
         if (knobEl) {
-          knobEl.style.transform = `translate3d(${kx}px, ${ky}px, 0) scale(1.04)`;
+          knobEl.style.transform = `translate3d(${kx}px, ${ky}px, 0) scale(1.06)`;
         }
         if (arrowEl) {
           arrowEl.style.opacity = pastDeadzone ? '1' : '0';
-          arrowEl.style.transform = `rotate(${angle}rad)`;
+          arrowEl.style.transform = `rotate(${rawAngle}rad)`;
         }
       }
     },
@@ -193,6 +218,7 @@ export function MobileControls({
   const releaseAll = useCallback(() => {
     if (joyIdRef.current !== null) {
       joyIdRef.current = null;
+      smoothVecRef.current.init = false;
       setFloatVisible(false);
       setFixedVisual(false, 0, 0, 0, false);
       propsRef.current.onJoystickVector(0, 0, false);
@@ -223,20 +249,23 @@ export function MobileControls({
     releaseAll();
   }, [controlPreset, leftHanded, isRotated, releaseAll]);
 
-  // --- FLOATING JOYSTICK LISTENERS (Left 65% of screen, stationary base during drag) ---
+  const usesFloating = controlPreset === 'floating' || controlPreset === 'tap';
+
+  // --- FLOATING / TWIN-PAD SOFT-FOLLOW JOYSTICK LISTENERS ---
   useEffect(() => {
-    if (controlPreset !== 'floating') return;
+    if (!usesFloating) return;
     const zone = joyZoneRef.current;
     if (!zone) return;
 
     const startAt = (id: number, clientX: number, clientY: number) => {
-      if (joyIdRef.current !== null) return false;
+      if (joyIdRef.current !== null || id === boostIdRef.current) return false;
       joyIdRef.current = id;
+      smoothVecRef.current.init = false;
       const pt = clientToStage(clientX, clientY);
       originStageRef.current = pt;
       setFloatVisible(true, pt.x, pt.y);
       if (floatKnobRef.current) {
-        floatKnobRef.current.style.transform = 'translate3d(0px, 0px, 0) scale(1.04)';
+        floatKnobRef.current.style.transform = 'translate3d(0px, 0px, 0) scale(1.06)';
       }
       if (floatArrowRef.current) {
         floatArrowRef.current.style.opacity = '0';
@@ -248,15 +277,30 @@ export function MobileControls({
     const moveAt = (id: number, clientX: number, clientY: number) => {
       if (id !== joyIdRef.current) return;
       const pt = clientToStage(clientX, clientY);
-      // Base remains strictly stationary at initial touch position
-      const dx = pt.x - originStageRef.current.x;
-      const dy = pt.y - originStageRef.current.y;
+      let dx = pt.x - originStageRef.current.x;
+      let dy = pt.y - originStageRef.current.y;
+
+      // Soft-follow leash: base smoothly slides behind thumb past rim for instant 180° turns
+      const leash = propsRef.current.maxRadius * LEASH_RATIO;
+      const dist = Math.hypot(dx, dy);
+      if (dist > leash && dist > 0.001) {
+        const pull = dist - leash;
+        const ux = dx / dist;
+        const uy = dy / dist;
+        originStageRef.current.x += ux * pull;
+        originStageRef.current.y += uy * pull;
+        positionFloatBase(originStageRef.current.x, originStageRef.current.y);
+        dx = ux * leash;
+        dy = uy * leash;
+      }
+
       applyDisplacement(dx, dy, floatKnobRef.current, floatArrowRef.current, false);
     };
 
     const endAt = (id: number) => {
       if (id !== joyIdRef.current) return;
       joyIdRef.current = null;
+      smoothVecRef.current.init = false;
       setFloatVisible(false);
       propsRef.current.onJoystickVector(0, 0, false);
     };
@@ -265,61 +309,44 @@ export function MobileControls({
       const onDown = (e: PointerEvent) => {
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         e.stopPropagation();
-        e.preventDefault();
-        if (startAt(e.pointerId, e.clientX, e.clientY)) {
-          try {
-            zone.setPointerCapture(e.pointerId);
-          } catch {
-            // Ignore in restricted webviews
-          }
-        }
+        if (e.cancelable) e.preventDefault();
+        startAt(e.pointerId, e.clientX, e.clientY);
       };
       const onMove = (e: PointerEvent) => {
         if (e.pointerId !== joyIdRef.current) return;
-        e.stopPropagation();
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
         moveAt(e.pointerId, e.clientX, e.clientY);
       };
       const onUp = (e: PointerEvent) => {
         if (e.pointerId !== joyIdRef.current) return;
-        e.stopPropagation();
-        try {
-          if (zone.hasPointerCapture(e.pointerId)) zone.releasePointerCapture(e.pointerId);
-        } catch {
-          // Ignore
-        }
         endAt(e.pointerId);
       };
 
       zone.addEventListener('pointerdown', onDown, { passive: false });
-      zone.addEventListener('pointermove', onMove, { passive: false });
-      zone.addEventListener('pointerup', onUp, { passive: true });
-      zone.addEventListener('pointercancel', onUp, { passive: true });
-      zone.addEventListener('lostpointercapture', onUp, { passive: true });
+      window.addEventListener('pointermove', onMove, { passive: false });
+      window.addEventListener('pointerup', onUp, { passive: true });
+      window.addEventListener('pointercancel', onUp, { passive: true });
 
       return () => {
         zone.removeEventListener('pointerdown', onDown);
-        zone.removeEventListener('pointermove', onMove);
-        zone.removeEventListener('pointerup', onUp);
-        zone.removeEventListener('pointercancel', onUp);
-        zone.removeEventListener('lostpointercapture', onUp);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
       };
     }
 
-    // Legacy Android 5 fallback (when window.PointerEvent is unavailable)
     const onTouchStart = (e: TouchEvent) => {
       e.stopPropagation();
-      e.preventDefault();
+      if (e.cancelable) e.preventDefault();
       const t = e.changedTouches[0];
       if (t) startAt(t.identifier, t.clientX, t.clientY);
     };
     const onTouchMove = (e: TouchEvent) => {
       if (joyIdRef.current === null) return;
-      e.stopPropagation();
-      e.preventDefault();
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
         if (t.identifier === joyIdRef.current) {
+          if (e.cancelable) e.preventDefault();
           moveAt(t.identifier, t.clientX, t.clientY);
           break;
         }
@@ -329,7 +356,6 @@ export function MobileControls({
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
         if (t.identifier === joyIdRef.current) {
-          e.stopPropagation();
           endAt(t.identifier);
           break;
         }
@@ -337,101 +363,101 @@ export function MobileControls({
     };
 
     zone.addEventListener('touchstart', onTouchStart, { passive: false });
-    zone.addEventListener('touchmove', onTouchMove, { passive: false });
-    zone.addEventListener('touchend', onTouchEnd, { passive: true });
-    zone.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: false });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchEnd, { passive: true });
     return () => {
       zone.removeEventListener('touchstart', onTouchStart);
-      zone.removeEventListener('touchmove', onTouchMove);
-      zone.removeEventListener('touchend', onTouchEnd);
-      zone.removeEventListener('touchcancel', onTouchEnd);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchEnd);
     };
-  }, [controlPreset, applyDisplacement, clientToStage, setFloatVisible]);
+  }, [usesFloating, applyDisplacement, clientToStage, positionFloatBase, setFloatVisible]);
 
-  // --- FIXED JOYSTICK LISTENERS (Optional preset in Settings) ---
+  // --- FIXED JOYSTICK LISTENERS (Cached center, window-level tracking, zero reflow on move) ---
   useEffect(() => {
     if (controlPreset !== 'joystick') return;
     const zone = fixedZoneRef.current;
     if (!zone) return;
 
-    const updateFromClient = (clientX: number, clientY: number) => {
+    const cacheRingCenter = () => {
       const ring = fixedRingRef.current;
       if (!ring) return;
       const rect = ring.getBoundingClientRect();
-      const cx = rect.left + rect.width * 0.5;
-      const cy = rect.top + rect.height * 0.5;
-      const { dx, dy } = clientDeltaToStage(clientX - cx, clientY - cy);
+      fixedCenterClientRef.current = {
+        x: rect.left + rect.width * 0.5,
+        y: rect.top + rect.height * 0.5,
+      };
+    };
+
+    const updateFromClient = (clientX: number, clientY: number) => {
+      const c = fixedCenterClientRef.current;
+      const { dx, dy } = clientDeltaToStage(clientX - c.x, clientY - c.y);
       applyDisplacement(dx, dy, fixedKnobRef.current, fixedArrowRef.current, true);
     };
 
     const endAt = (id: number) => {
       if (id !== joyIdRef.current) return;
       joyIdRef.current = null;
+      smoothVecRef.current.init = false;
       setFixedVisual(false, 0, 0, 0, false);
       propsRef.current.onJoystickVector(0, 0, false);
     };
 
+    cacheRingCenter();
+    window.addEventListener('resize', cacheRingCenter);
+
     if (SUPPORTS_POINTER) {
       const onDown = (e: PointerEvent) => {
-        if (joyIdRef.current !== null) return;
+        if (joyIdRef.current !== null || e.pointerId === boostIdRef.current) return;
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         e.stopPropagation();
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
         joyIdRef.current = e.pointerId;
-        try {
-          zone.setPointerCapture(e.pointerId);
-        } catch {
-          // Ignore
-        }
+        smoothVecRef.current.init = false;
+        cacheRingCenter();
         updateFromClient(e.clientX, e.clientY);
       };
       const onMove = (e: PointerEvent) => {
         if (e.pointerId !== joyIdRef.current) return;
-        e.stopPropagation();
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
         updateFromClient(e.clientX, e.clientY);
       };
       const onUp = (e: PointerEvent) => {
         if (e.pointerId !== joyIdRef.current) return;
-        e.stopPropagation();
-        try {
-          if (zone.hasPointerCapture(e.pointerId)) zone.releasePointerCapture(e.pointerId);
-        } catch {
-          // Ignore
-        }
         endAt(e.pointerId);
       };
 
       zone.addEventListener('pointerdown', onDown, { passive: false });
-      zone.addEventListener('pointermove', onMove, { passive: false });
-      zone.addEventListener('pointerup', onUp, { passive: true });
-      zone.addEventListener('pointercancel', onUp, { passive: true });
-      zone.addEventListener('lostpointercapture', onUp, { passive: true });
+      window.addEventListener('pointermove', onMove, { passive: false });
+      window.addEventListener('pointerup', onUp, { passive: true });
+      window.addEventListener('pointercancel', onUp, { passive: true });
       return () => {
+        window.removeEventListener('resize', cacheRingCenter);
         zone.removeEventListener('pointerdown', onDown);
-        zone.removeEventListener('pointermove', onMove);
-        zone.removeEventListener('pointerup', onUp);
-        zone.removeEventListener('pointercancel', onUp);
-        zone.removeEventListener('lostpointercapture', onUp);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
       };
     }
 
     const onTouchStart = (e: TouchEvent) => {
       if (joyIdRef.current !== null) return;
       e.stopPropagation();
-      e.preventDefault();
+      if (e.cancelable) e.preventDefault();
       const t = e.changedTouches[0];
-      if (!t) return;
+      if (!t || t.identifier === boostIdRef.current) return;
       joyIdRef.current = t.identifier;
+      smoothVecRef.current.init = false;
+      cacheRingCenter();
       updateFromClient(t.clientX, t.clientY);
     };
     const onTouchMove = (e: TouchEvent) => {
       if (joyIdRef.current === null) return;
-      e.stopPropagation();
-      e.preventDefault();
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
         if (t.identifier === joyIdRef.current) {
+          if (e.cancelable) e.preventDefault();
           updateFromClient(t.clientX, t.clientY);
           break;
         }
@@ -440,7 +466,6 @@ export function MobileControls({
     const onTouchEnd = (e: TouchEvent) => {
       for (let i = 0; i < e.changedTouches.length; i++) {
         if (e.changedTouches[i].identifier === joyIdRef.current) {
-          e.stopPropagation();
           endAt(e.changedTouches[i].identifier);
           break;
         }
@@ -448,24 +473,27 @@ export function MobileControls({
     };
 
     zone.addEventListener('touchstart', onTouchStart, { passive: false });
-    zone.addEventListener('touchmove', onTouchMove, { passive: false });
-    zone.addEventListener('touchend', onTouchEnd, { passive: true });
-    zone.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: false });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchEnd, { passive: true });
     return () => {
+      window.removeEventListener('resize', cacheRingCenter);
       zone.removeEventListener('touchstart', onTouchStart);
-      zone.removeEventListener('touchmove', onTouchMove);
-      zone.removeEventListener('touchend', onTouchEnd);
-      zone.removeEventListener('touchcancel', onTouchEnd);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchEnd);
     };
   }, [controlPreset, applyDisplacement, clientDeltaToStage, setFixedVisual]);
 
-  // --- INDEPENDENT MULTITOUCH BOOST BUTTON ---
+  // --- INDEPENDENT MULTITOUCH BOOST BUTTON (+ optional Twin Pad side tap zone) ---
   useEffect(() => {
     const btn = boostBtnRef.current;
-    if (!btn) return;
+    const tapZone = controlPreset === 'tap' ? tapBoostZoneRef.current : null;
+    const targets = [btn, tapZone].filter(Boolean) as HTMLElement[];
+    if (targets.length === 0) return;
 
     const press = (id: number) => {
-      if (boostIdRef.current !== null) return false;
+      if (boostIdRef.current !== null || id === joyIdRef.current) return false;
       boostIdRef.current = id;
       setBoostVisual(true);
       propsRef.current.onBoostChange(true);
@@ -483,83 +511,72 @@ export function MobileControls({
       const onDown = (e: PointerEvent) => {
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         e.stopPropagation();
-        e.preventDefault();
-        if (press(e.pointerId)) {
-          try {
-            btn.setPointerCapture(e.pointerId);
-          } catch {
-            // Ignore
-          }
-        }
-      };
-      const onMove = (e: PointerEvent) => {
-        if (e.pointerId === boostIdRef.current) {
-          e.stopPropagation();
-          e.preventDefault();
-        }
+        if (e.cancelable) e.preventDefault();
+        press(e.pointerId);
       };
       const onUp = (e: PointerEvent) => {
         if (e.pointerId !== boostIdRef.current) return;
-        e.stopPropagation();
-        try {
-          if (btn.hasPointerCapture(e.pointerId)) btn.releasePointerCapture(e.pointerId);
-        } catch {
-          // Ignore
-        }
         release(e.pointerId);
       };
 
-      btn.addEventListener('pointerdown', onDown, { passive: false });
-      btn.addEventListener('pointermove', onMove, { passive: false });
-      btn.addEventListener('pointerup', onUp, { passive: true });
-      btn.addEventListener('pointercancel', onUp, { passive: true });
-      btn.addEventListener('lostpointercapture', onUp, { passive: true });
+      targets.forEach((el) => el.addEventListener('pointerdown', onDown, { passive: false }));
+      window.addEventListener('pointerup', onUp, { passive: true });
+      window.addEventListener('pointercancel', onUp, { passive: true });
       return () => {
-        btn.removeEventListener('pointerdown', onDown);
-        btn.removeEventListener('pointermove', onMove);
-        btn.removeEventListener('pointerup', onUp);
-        btn.removeEventListener('pointercancel', onUp);
-        btn.removeEventListener('lostpointercapture', onUp);
+        targets.forEach((el) => el.removeEventListener('pointerdown', onDown));
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
       };
     }
 
     const onTouchStart = (e: TouchEvent) => {
       e.stopPropagation();
-      e.preventDefault();
+      if (e.cancelable) e.preventDefault();
       const t = e.changedTouches[0];
       if (t) press(t.identifier);
     };
     const onTouchEnd = (e: TouchEvent) => {
       for (let i = 0; i < e.changedTouches.length; i++) {
         if (e.changedTouches[i].identifier === boostIdRef.current) {
-          e.stopPropagation();
           release(e.changedTouches[i].identifier);
           break;
         }
       }
     };
 
-    btn.addEventListener('touchstart', onTouchStart, { passive: false });
-    btn.addEventListener('touchend', onTouchEnd, { passive: true });
-    btn.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    targets.forEach((el) => el.addEventListener('touchstart', onTouchStart, { passive: false }));
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchEnd, { passive: true });
     return () => {
-      btn.removeEventListener('touchstart', onTouchStart);
-      btn.removeEventListener('touchend', onTouchEnd);
-      btn.removeEventListener('touchcancel', onTouchEnd);
+      targets.forEach((el) => el.removeEventListener('touchstart', onTouchStart));
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchEnd);
     };
-  }, [setBoostVisual]);
+  }, [controlPreset, setBoostVisual]);
 
   return (
     <>
-      {/* Dynamic Floating Virtual Analog Joystick — Left 65% of screen (mirrored if left-handed) */}
-      {controlPreset === 'floating' && (
+      {/* Dynamic Soft-Follow Floating Joystick (Floating & Twin Pad presets) */}
+      {usesFloating && (
         <>
           <div
             ref={joyZoneRef}
             aria-label="Virtual joystick steering area"
             className="pointer-events-auto touch-none select-none absolute top-0 bottom-0 z-0"
-            style={leftHanded ? { right: 0, width: '65%' } : { left: 0, width: '65%' }}
+            style={
+              leftHanded
+                ? { right: 0, width: controlPreset === 'tap' ? '54%' : '65%' }
+                : { left: 0, width: controlPreset === 'tap' ? '54%' : '65%' }
+            }
           />
+          {controlPreset === 'tap' && (
+            <div
+              ref={tapBoostZoneRef}
+              aria-label="Tap side to boost"
+              className="pointer-events-auto touch-none select-none absolute top-0 bottom-0 z-0"
+              style={leftHanded ? { left: 0, width: '46%' } : { right: 0, width: '46%' }}
+            />
+          )}
           <div
             ref={floatBaseRef}
             className="wz-joy-glass wz-joy-active pointer-events-none absolute top-0 left-0 z-10 rounded-full flex items-center justify-center will-change-transform"
@@ -571,53 +588,45 @@ export function MobileControls({
               transform: 'translate3d(-200px, -200px, 0)',
             }}
           >
-            {/* Subtle glowing inner guide ring */}
-            <span className="w-[62%] h-[62%] rounded-full border border-sky-300/20 pointer-events-none" />
-            {/* Cardinal tick dots */}
-            <span className="absolute top-2 w-1.5 h-1.5 rounded-full bg-sky-200/45" />
-            <span className="absolute bottom-2 w-1.5 h-1.5 rounded-full bg-sky-200/45" />
-            <span className="absolute left-2 w-1.5 h-1.5 rounded-full bg-sky-200/45" />
-            <span className="absolute right-2 w-1.5 h-1.5 rounded-full bg-sky-200/45" />
-            {/* Rotating directional glow wedge along outer rim */}
+            <span className="w-[56%] h-[56%] rounded-full border border-[#ffaa2b]/25 pointer-events-none" />
             <div
               ref={floatArrowRef}
               className="absolute inset-0 pointer-events-none flex items-center justify-end pr-1"
               style={{ opacity: 0 }}
             >
-              <span className="w-0 h-0 border-t-[5px] border-t-transparent border-b-[5px] border-b-transparent border-l-[7px] border-l-[#6be2ff] drop-shadow-[0_0_5px_rgba(107,226,255,0.9)]" />
+              <span className="w-0 h-0 border-t-[5px] border-t-transparent border-b-[5px] border-b-transparent border-l-[8px] border-l-[#ffe066]" />
             </div>
-            {/* Responsive inner glass thumbstick knob */}
             <div
               ref={floatKnobRef}
-              className="wz-joy-knob absolute w-[48px] h-[48px] rounded-full flex items-center justify-center will-change-transform"
+              className="wz-joy-knob absolute w-[36px] h-[36px] rounded-full flex items-center justify-center will-change-transform"
             >
-              <span className="w-4 h-4 rounded-full bg-sky-200/35 border border-white/40" />
+              <span className="w-2.5 h-2.5 rounded-full bg-white/55" />
             </div>
           </div>
         </>
       )}
 
-      {/* Optional Fixed Analog Joystick Preset (same dark-glass styling & zero-rerender refs) */}
+      {/* Fixed Analog Joystick Preset — authentic Worms Zone thin orange ring */}
       {controlPreset === 'joystick' && (
         <div
           ref={fixedZoneRef}
           aria-label="Fixed virtual joystick"
-          className="pointer-events-auto touch-none select-none absolute z-10 w-[168px] h-[168px] flex items-end"
+          className="pointer-events-auto touch-none select-none absolute z-10 w-[196px] h-[196px] flex items-end"
           style={
             leftHanded
               ? {
                   right: 'env(safe-area-inset-right, 0px)',
                   bottom: 'env(safe-area-inset-bottom, 0px)',
                   justifyContent: 'flex-end',
-                  paddingRight: 16,
-                  paddingBottom: 14,
+                  paddingRight: 20,
+                  paddingBottom: 16,
                 }
               : {
                   left: 'env(safe-area-inset-left, 0px)',
                   bottom: 'env(safe-area-inset-bottom, 0px)',
                   justifyContent: 'flex-start',
-                  paddingLeft: 16,
-                  paddingBottom: 14,
+                  paddingLeft: 20,
+                  paddingBottom: 16,
                 }
           }
         >
@@ -625,60 +634,53 @@ export function MobileControls({
             ref={fixedRingRef}
             className="wz-joy-glass relative w-[112px] h-[112px] rounded-full flex items-center justify-center pointer-events-none"
           >
-            <span className="w-[62%] h-[62%] rounded-full border border-sky-300/20 pointer-events-none" />
-            <span className="absolute top-2 w-1.5 h-1.5 rounded-full bg-sky-200/40" />
-            <span className="absolute bottom-2 w-1.5 h-1.5 rounded-full bg-sky-200/40" />
-            <span className="absolute left-2 w-1.5 h-1.5 rounded-full bg-sky-200/40" />
-            <span className="absolute right-2 w-1.5 h-1.5 rounded-full bg-sky-200/40" />
+            <span className="w-[56%] h-[56%] rounded-full border border-[#ffaa2b]/22 pointer-events-none" />
             <div
               ref={fixedArrowRef}
               className="absolute inset-0 pointer-events-none flex items-center justify-end pr-1"
               style={{ opacity: 0 }}
             >
-              <span className="w-0 h-0 border-t-[5px] border-t-transparent border-b-[5px] border-b-transparent border-l-[7px] border-l-[#6be2ff]" />
+              <span className="w-0 h-0 border-t-[5px] border-t-transparent border-b-[5px] border-b-transparent border-l-[8px] border-l-[#ffe066]" />
             </div>
             <div
               ref={fixedKnobRef}
-              className="wz-joy-knob absolute w-[46px] h-[46px] rounded-full flex items-center justify-center will-change-transform"
+              className="wz-joy-knob absolute w-[36px] h-[36px] rounded-full flex items-center justify-center will-change-transform"
             >
-              <span className="w-3.5 h-3.5 rounded-full bg-sky-200/35 border border-white/40" />
+              <span className="w-2.5 h-2.5 rounded-full bg-white/55" />
             </div>
           </div>
         </div>
       )}
 
-      {/* Independent Multitouch Circular BOOST Button (inside mobile safe areas) */}
+      {/* Independent Multitouch Circular BOOST Button — matching Worms Zone orange double-chevron ring */}
       <button
         ref={boostBtnRef}
         type="button"
         aria-label="Boost speed"
-        className="wz-boost-btn pointer-events-auto touch-none select-none absolute z-20 rounded-full flex flex-col items-center justify-center cursor-pointer will-change-transform"
+        className="wz-boost-btn pointer-events-auto touch-none select-none absolute z-20 rounded-full flex items-center justify-center cursor-pointer will-change-transform"
         style={{
-          width: 'clamp(70px, 16.5vmin, 86px)',
-          height: 'clamp(70px, 16.5vmin, 86px)',
-          bottom: 'calc(16px + env(safe-area-inset-bottom, 0px))',
+          width: 'clamp(72px, 17vmin, 88px)',
+          height: 'clamp(72px, 17vmin, 88px)',
+          bottom: 'calc(18px + env(safe-area-inset-bottom, 0px))',
           ...(leftHanded
-            ? { left: 'calc(18px + env(safe-area-inset-left, 0px))' }
-            : { right: 'calc(18px + env(safe-area-inset-right, 0px))' }),
+            ? { left: 'calc(20px + env(safe-area-inset-left, 0px))' }
+            : { right: 'calc(20px + env(safe-area-inset-right, 0px))' }),
         }}
       >
         <svg
-          width="28"
-          height="28"
+          width="36"
+          height="36"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
-          strokeWidth="3.2"
+          strokeWidth="3.4"
           strokeLinecap="round"
           strokeLinejoin="round"
-          className="text-[#ffd24d] -mb-0.5 pointer-events-none"
+          className="text-[#ffaa1d] drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)] pointer-events-none"
         >
-          <path d="M5 14 L12 7 L19 14" />
+          <path d="M5 13 L12 6 L19 13" />
           <path d="M5 19 L12 12 L19 19" />
         </svg>
-        <span className="text-[9px] font-black tracking-wider text-white/90 leading-none pointer-events-none">
-          BOOST
-        </span>
       </button>
     </>
   );

@@ -168,6 +168,9 @@ export function LastChanceModal({
           <CoinIcon size={22} />
           <span className="tabular-nums">{REVIVE_COST}</span>
         </button>
+        <span className="mt-1 text-[10px] sm:text-[11px] font-bold text-[#ffe875]/90">
+          Rebirth reduces points by 40%–60%
+        </span>
 
         <button
           type="button"
@@ -304,9 +307,9 @@ export function ResultModal({
             type="button"
             onClick={onShare}
             aria-label="Share result"
-            className="wz-btn-blue w-14 sm:w-20 h-11 sm:h-13 rounded-2xl flex items-center justify-center cursor-pointer"
+            className="wz-btn-blue w-28 sm:w-36 h-11 sm:h-13 rounded-2xl flex items-center justify-center cursor-pointer border-2 border-[#b9dcff]"
           >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="2.8" strokeLinecap="round">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="2.8" strokeLinecap="round">
               <circle cx="18" cy="5" r="2.7" fill="#ffffff" />
               <circle cx="6" cy="12" r="2.7" fill="#ffffff" />
               <circle cx="18" cy="19" r="2.7" fill="#ffffff" />
@@ -328,9 +331,15 @@ export function ResultModal({
         <button
           type="button"
           onClick={onRestart}
-          className="wz-btn-green px-7 sm:px-10 h-11 sm:h-13 rounded-2xl font-display text-xl sm:text-2xl font-bold text-white wz-text-stroke flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+          className="wz-btn-green px-7 sm:px-10 h-11 sm:h-13 rounded-2xl font-display text-xl sm:text-2xl font-bold text-white wz-text-stroke flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer border-2 border-[#c2ffc9]"
         >
-          {showBonusBreakdown ? tr(lang, 'take') : tr(lang, 'restart')}
+          {!showBonusBreakdown && (
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+          )}
+          <span>{showBonusBreakdown ? tr(lang, 'take') : tr(lang, 'restart')}</span>
         </button>
       </div>
       </div>

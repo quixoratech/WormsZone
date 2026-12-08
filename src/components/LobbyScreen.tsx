@@ -298,7 +298,21 @@ export function LobbyScreen({
               onClick={() => onOpenModal('PROFILE')}
               className="flex items-start gap-2 group cursor-pointer text-left"
             >
-              <div className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-gradient-to-b from-[#f5a21d] to-[#b86707] border-[3px] border-[#ffd86b] shadow-lg flex items-center justify-center shrink-0 group-active:scale-95 transition-transform duration-100">
+              <div
+                className={`relative w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-gradient-to-b ${
+                  save.avatarFrame === 'emerald'
+                    ? 'from-[#20d46c] to-[#0a6b35] border-[#96ffbf]'
+                    : save.avatarFrame === 'cyber'
+                      ? 'from-[#22d3ee] to-[#1d4ed8] border-[#a5f3fc]'
+                      : save.avatarFrame === 'royal'
+                        ? 'from-[#a855f7] to-[#4c1d95] border-[#e9d5ff]'
+                        : save.avatarFrame === 'crimson'
+                          ? 'from-[#f43f5e] to-[#881337] border-[#fecdd3]'
+                          : save.avatarFrame === 'rainbow'
+                            ? 'from-[#ff5f6d] via-[#ffc371] to-[#24c6dc] border-white'
+                            : 'from-[#f5a21d] to-[#b86707] border-[#ffd86b]'
+                } border-[3px] shadow-lg flex items-center justify-center shrink-0 group-active:scale-95 transition-transform duration-100`}
+              >
                 <WormPreviewCanvas
                   skin={skin}
                   custom={save.customAppearance}
@@ -322,8 +336,13 @@ export function LobbyScreen({
                     style={{ width: `${Math.max(4, xpPct)}%` }}
                   />
                 </div>
-                <div className="mt-0.5 text-xs sm:text-sm font-extrabold text-white wz-text-stroke truncate max-w-[120px] sm:max-w-[180px]">
-                  {save.nickname}
+                <div className="mt-0.5 flex items-center gap-1 text-xs sm:text-sm font-extrabold text-white wz-text-stroke truncate max-w-[140px] sm:max-w-[195px]">
+                  {save.countryFlag && save.countryFlag !== '🌐' && (
+                    <span className="text-xs leading-none shrink-0" aria-hidden="true">
+                      {save.countryFlag}
+                    </span>
+                  )}
+                  <span className="truncate">{save.nickname}</span>
                 </div>
                 <div className="flex items-center gap-2 text-[9px] sm:text-[10px] font-black text-white/85 tabular-nums">
                   <span className="text-[#ffe838]">

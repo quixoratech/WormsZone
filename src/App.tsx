@@ -1231,6 +1231,7 @@ export default function App() {
               setModal(null);
             }}
             onUpdateNickname={(nickname) => setSave((prev) => ({ ...prev, nickname }))}
+            onUpdateProfile={(patch) => setSave((prev) => ({ ...prev, ...patch }))}
             onClaimAchievement={(id) => {
               const ach = ACHIEVEMENTS.find((a) => a.id === id);
               if (!ach || save.claimedAchievements.includes(id)) return;

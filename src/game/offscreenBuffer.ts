@@ -131,6 +131,14 @@ export class OffscreenRenderBuffer {
     return false;
   }
 
+  /** Resets adaptive resolution scaling back to 1.0x when the user explicitly changes graphics settings. */
+  resetAdaptiveScale(): void {
+    this.adaptiveScale = 1;
+    this.lowFpsStreak = 0;
+    this.highFpsStreak = 0;
+    this.syncDimensions();
+  }
+
   /** Caches the repeating CanvasPattern backed by the tiny 256x256 offscreen sprite tile. */
   prepareFloorTheme(themeId: ArenaThemeId): void {
     if (this.cachedThemeId === themeId && this.floorPattern) return;
