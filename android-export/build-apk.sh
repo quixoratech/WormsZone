@@ -221,10 +221,17 @@ public class MainActivity extends BridgeActivity {
 
         WebSettings settings = webView.getSettings();
         settings.setUseWideViewPort(true);
-        settings.setLoadWithOverviewMode(true);
+        settings.setLoadWithOverviewMode(false);
+        settings.setTextZoom(100);
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
+        webView.setInitialScale(0);
         webView.setBackgroundColor(Color.parseColor("#121c54"));
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        webView.setVerticalScrollBarEnabled(false);
+        webView.setHorizontalScrollBarEnabled(false);
         webView.addJavascriptInterface(new AndroidFileSaverBridge(), "AndroidFileSaver");
     }
 

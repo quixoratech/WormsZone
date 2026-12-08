@@ -340,6 +340,31 @@ export const GameHUD = React.memo(function GameHUD({
   const minimapOnLeft = settings.minimapPos === 'left';
   const leftHanded = settings.handedness === 'left';
 
+  // Instant multitouch-safe tap helper: Android WebView swallows synthetic `click` events
+  // when a second thumb is actively holding/dragging the joystick.
+  const lastTapMapRef = useRef<Record<string, number>>({});
+  const makeInstantTap = (key: string, fn?: () => void) => ({
+    onPointerDown: (e: React.PointerEvent) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.stopPropagation();
+      if (e.cancelable) e.preventDefault();
+      const now = performance.now();
+      if (now - (lastTapMapRef.current[key] ?? 0) < 180) return;
+      lastTapMapRef.current[key] = now;
+      fn?.();
+    },
+    onTouchStart: (e: React.TouchEvent) => {
+      e.stopPropagation();
+    },
+    onClick: (e: React.MouseEvent) => {
+      e.stopPropagation();
+      const now = performance.now();
+      if (now - (lastTapMapRef.current[key] ?? 0) < 320) return;
+      lastTapMapRef.current[key] = now;
+      fn?.();
+    },
+  });
+
   // Transient animated opening Game Tip (auto-dismisses after 5.5s, never blocks steering)
   const [tipIndex, setTipIndex] = useState(() => Math.floor(Math.random() * GAME_TIPS.length));
   const [tipVisible, setTipVisible] = useState(true);
@@ -412,11 +437,12 @@ export const GameHUD = React.memo(function GameHUD({
         </div>
         <button
           type="button"
-          onClick={onPause}
+          data-hud-interactive="true"
+          {...makeInstantTap('pause', onPause)}
           aria-label="Pause game"
-          className="pointer-events-auto w-6 h-6 sm:w-7 sm:h-7 rounded-md bg-[#07112b]/82 border border-white/25 flex items-center justify-center text-white hover:bg-[#10204d] active:scale-90 cursor-pointer"
+          className="pointer-events-auto touch-none w-7 h-7 sm:w-8 sm:h-8 rounded-md bg-[#07112b]/82 border border-white/25 flex items-center justify-center text-white hover:bg-[#10204d] active:scale-90 cursor-pointer"
         >
-          <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor">
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor" className="pointer-events-none">
             <rect x="2.5" y="2" width="4" height="12" rx="1" />
             <rect x="9.5" y="2" width="4" height="12" rx="1" />
           </svg>
@@ -462,9 +488,9 @@ export const GameHUD = React.memo(function GameHUD({
         onBoostChange={onTouchBoost}
       />
 
-      {/* Top Perimeter Row (z-20 so Pause button stays above floating touch zone) */}
+      {/* Top Perimeter Row (z-30 so Pause & Perf buttons stay above floating touch zones) */}
       {showInterface ? (
-        <div className="relative z-20 flex items-start justify-between gap-2 pointer-events-none">
+        <div className="relative z-30 flex items-start justify-between gap-2 pointer-events-none">
           {minimapOnLeft ? minimapCluster : leaderboardBlock}
 
           {/* Top-center: Non-blocking Reconnecting indicator + Active Buff Rings + Mini-Mission bar */}
@@ -553,7 +579,7 @@ export const GameHUD = React.memo(function GameHUD({
           {minimapOnLeft ? leaderboardBlock : minimapCluster}
         </div>
       ) : (
-        <div className="relative z-20 flex items-start justify-end gap-1.5 pointer-events-none">
+        <div className="relative z-30 flex items-start justify-end gap-1.5 pointer-events-none">
           {mode === 'online' && reconnecting && (
             <div
               role="status"
@@ -576,17 +602,18 @@ export const GameHUD = React.memo(function GameHUD({
           />
           <button
             type="button"
-            onClick={onPause}
+            data-hud-interactive="true"
+            {...makeInstantTap('pause_min', onPause)}
             aria-label="Pause game"
-            className="pointer-events-auto w-8 h-8 rounded-lg bg-[#07112b]/78 border border-white/25 flex items-center justify-center text-white cursor-pointer"
+            className="pointer-events-auto touch-none w-8 h-8 rounded-lg bg-[#07112b]/78 border border-white/25 flex items-center justify-center text-white cursor-pointer"
           >
             ⏸
           </button>
         </div>
       )}
 
-      {/* Bottom Perimeter Row: Toasts + Active Skill Chip + 3 Quick-use Power-up Buttons */}
-      <div className="relative z-20 flex flex-col items-center gap-1 pb-0.5 pointer-events-none">
+      {/* Bottom Perimeter Row: Toasts + Active Skill Chip + Quick-use Power-up Buttons (z-30 for reliable multitouch) */}
+      <div className="relative z-30 flex flex-col items-center gap-1 pb-0.5 pointer-events-none">
         {(hud.killToast || hud.missionToast) && (
           <div className="wz-tip-slide bg-[#081736]/90 border border-[#ffe838]/45 rounded-lg px-3 py-0.5 flex items-center gap-1.5 text-[11px] font-extrabold text-white shadow-lg">
             <span aria-hidden="true">{hud.missionToast ? '🎁' : '⚔️'}</span>
@@ -620,21 +647,27 @@ export const GameHUD = React.memo(function GameHUD({
         )}
 
         {showInterface && (
-          <div className="flex items-center gap-2 pointer-events-auto">
+          <div
+            data-hud-interactive="true"
+            className="flex items-center gap-2 sm:gap-2.5 px-2 py-1 rounded-full pointer-events-auto touch-none"
+          >
             {mode !== 'online' && onTriggerDash && (() => {
               const cd = Math.max(0, Math.min(1, hud.dashCooldownPct ?? 0));
               const ready = cd <= 0.01;
               return (
                 <button
                   type="button"
-                  onClick={onTriggerDash}
-                  disabled={!ready}
+                  data-hud-interactive="true"
+                  {...makeInstantTap('dash', () => {
+                    if (ready) onTriggerDash();
+                  })}
+                  aria-disabled={!ready}
                   title={ready ? 'Dash Burst (F)' : 'Dash recharging...'}
                   aria-label={ready ? 'Trigger Dash Burst' : 'Dash Burst recharging'}
-                  className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-full border-2 flex flex-col items-center justify-center transition-transform cursor-pointer shadow-md overflow-hidden ${
+                  className={`relative touch-none w-11 h-11 rounded-full border-2 flex flex-col items-center justify-center transition-transform cursor-pointer shadow-md overflow-hidden ${
                     ready
-                      ? 'bg-gradient-to-b from-[#00c8ff] to-[#005bb5] border-[#b8f4ff] active:scale-90 ring-2 ring-[#45e6ff]/50'
-                      : 'bg-[#091c45]/85 border-[#2c4c8a] opacity-80 cursor-not-allowed'
+                      ? 'bg-gradient-to-b from-[#00c8ff] to-[#005bb5] border-[#b8f4ff] active:scale-90 ring-2 ring-[#45e6ff]/60'
+                      : 'bg-[#091c45]/85 border-[#2c4c8a] opacity-80'
                   }`}
                 >
                   {!ready && (
@@ -643,8 +676,8 @@ export const GameHUD = React.memo(function GameHUD({
                       style={{ height: `${Math.round((1 - cd) * 100)}%` }}
                     />
                   )}
-                  <span className="relative text-sm leading-none">💨</span>
-                  <span className="relative text-[7.5px] font-black text-white leading-none mt-0.5 tabular-nums">
+                  <span className="relative text-sm leading-none pointer-events-none">💨</span>
+                  <span className="relative text-[7.5px] font-black text-white leading-none mt-0.5 tabular-nums pointer-events-none">
                     {ready ? 'DASH' : `${Math.ceil(cd * 6.5)}s`}
                   </span>
                 </button>
@@ -657,17 +690,20 @@ export const GameHUD = React.memo(function GameHUD({
                 <button
                   key={type}
                   type="button"
-                  onClick={() => onUsePotion(type)}
-                  disabled={count <= 0}
+                  data-hud-interactive="true"
+                  {...makeInstantTap(`potion_${type}`, () => onUsePotion(type))}
+                  aria-disabled={count <= 0}
                   title={`${POTION_INFO[type].name} (${idx + 1})`}
-                  className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-full border-2 flex items-center justify-center transition-transform cursor-pointer shadow-md ${
+                  className={`relative touch-none w-11 h-11 rounded-full border-2 flex items-center justify-center transition-transform cursor-pointer shadow-md ${
                     count > 0
                       ? 'bg-gradient-to-b from-[#1748a8] to-[#0b235c] border-[#6db3ff] active:scale-90'
-                      : 'bg-[#091c45]/80 border-[#2c4c8a] opacity-75'
+                      : 'bg-[#091c45]/80 border-[#2c4c8a] opacity-65 active:scale-95'
                   } ${isActive ? 'ring-2 ring-[#ffe838]' : ''}`}
                 >
-                  <PotionBadgeIcon type={type} size={21} />
-                  <span className="absolute -bottom-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-white text-[#0c2352] text-[10px] font-black flex items-center justify-center tabular-nums shadow">
+                  <span className="pointer-events-none">
+                    <PotionBadgeIcon type={type} size={21} />
+                  </span>
+                  <span className="pointer-events-none absolute -bottom-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-white text-[#0c2352] text-[10px] font-black flex items-center justify-center tabular-nums shadow">
                     {count}
                   </span>
                 </button>
@@ -675,11 +711,13 @@ export const GameHUD = React.memo(function GameHUD({
             })}
             <button
               type="button"
-              onClick={onTriggerEmote}
+              data-hud-interactive="true"
+              {...makeInstantTap('emote', onTriggerEmote)}
               title="Emote (E)"
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#091c45]/80 border border-[#4a74bd] flex items-center justify-center text-sm active:scale-90 transition-transform cursor-pointer"
+              aria-label="Trigger emote"
+              className="touch-none w-9 h-9 rounded-full bg-[#091c45]/85 border border-[#4a74bd] flex items-center justify-center text-sm active:scale-90 transition-transform cursor-pointer"
             >
-              😉
+              <span className="pointer-events-none">😉</span>
             </button>
           </div>
         )}

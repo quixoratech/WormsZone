@@ -95,12 +95,26 @@ export default function App() {
   }));
 
   useEffect(() => {
-    const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
-    window.addEventListener('resize', onResize);
-    window.addEventListener('orientationchange', onResize);
+    let orientTimer: number | null = null;
+    const readSize = () => {
+      const vv = window.visualViewport;
+      const w = Math.max(window.innerWidth, vv ? Math.round(vv.width) : 0);
+      const h = Math.max(window.innerHeight, vv ? Math.round(vv.height) : 0);
+      setViewport((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    const onOrient = () => {
+      readSize();
+      if (orientTimer !== null) window.clearTimeout(orientTimer);
+      orientTimer = window.setTimeout(readSize, 160);
+    };
+    window.addEventListener('resize', readSize);
+    window.addEventListener('orientationchange', onOrient);
+    window.visualViewport?.addEventListener('resize', readSize);
     return () => {
-      window.removeEventListener('resize', onResize);
-      window.removeEventListener('orientationchange', onResize);
+      window.removeEventListener('resize', readSize);
+      window.removeEventListener('orientationchange', onOrient);
+      window.visualViewport?.removeEventListener('resize', readSize);
+      if (orientTimer !== null) window.clearTimeout(orientTimer);
     };
   }, []);
 

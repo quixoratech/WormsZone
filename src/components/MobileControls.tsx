@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useRef } from 'react';
+import { soundEngine } from '../game/audio';
 import type { ControlPreset } from '../game/types';
+
+function isHudInteractiveTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(target.closest('button, input, select, a, [data-hud-interactive]'));
+}
 
 export interface MobileControlsProps {
   controlPreset: ControlPreset;
@@ -62,6 +68,8 @@ export function MobileControls({
   // Active pointer / touch IDs (independent for rock-solid multitouch)
   const joyIdRef = useRef<number | null>(null);
   const boostIdRef = useRef<number | null>(null);
+  const lastJoyEventMsRef = useRef<number>(0);
+  const lastBoostEventMsRef = useRef<number>(0);
   const originStageRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const fixedCenterClientRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const lastAngleRef = useRef<number>(0);
@@ -230,16 +238,26 @@ export function MobileControls({
     }
   }, [setBoostVisual, setFixedVisual, setFloatVisible]);
 
-  // Global safety cleanup on blur, visibility change, orientation, or unmount
+  // Global safety cleanup on blur, visibility change, or when Android WebView drops a pointercancel
   useEffect(() => {
     const onVis = () => {
       if (document.hidden) releaseAll();
     };
+    // Failsafe: if ALL physical fingers have lifted off the touchscreen, force-clear any stuck pointer IDs
+    const onTouchZeroCheck = (e: TouchEvent) => {
+      if (e.touches.length === 0) {
+        releaseAll();
+      }
+    };
     window.addEventListener('blur', releaseAll);
     document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('touchend', onTouchZeroCheck, { passive: true });
+    window.addEventListener('touchcancel', onTouchZeroCheck, { passive: true });
     return () => {
       window.removeEventListener('blur', releaseAll);
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('touchend', onTouchZeroCheck);
+      window.removeEventListener('touchcancel', onTouchZeroCheck);
       releaseAll();
     };
   }, [releaseAll]);
@@ -258,8 +276,13 @@ export function MobileControls({
     if (!zone) return;
 
     const startAt = (id: number, clientX: number, clientY: number) => {
-      if (joyIdRef.current !== null || id === boostIdRef.current) return false;
+      const now = performance.now();
+      if (id === boostIdRef.current) return false;
+      // Recover automatically if Android WebView silently swallowed a previous pointerup/pointercancel
+      if (joyIdRef.current !== null && now - lastJoyEventMsRef.current < 1600) return false;
+      soundEngine.unlock();
       joyIdRef.current = id;
+      lastJoyEventMsRef.current = now;
       smoothVecRef.current.init = false;
       const pt = clientToStage(clientX, clientY);
       originStageRef.current = pt;
@@ -276,6 +299,7 @@ export function MobileControls({
 
     const moveAt = (id: number, clientX: number, clientY: number) => {
       if (id !== joyIdRef.current) return;
+      lastJoyEventMsRef.current = performance.now();
       const pt = clientToStage(clientX, clientY);
       let dx = pt.x - originStageRef.current.x;
       let dy = pt.y - originStageRef.current.y;
@@ -308,6 +332,7 @@ export function MobileControls({
     if (SUPPORTS_POINTER) {
       const onDown = (e: PointerEvent) => {
         if (e.pointerType === 'mouse' && e.button !== 0) return;
+        if (isHudInteractiveTarget(e.target)) return;
         e.stopPropagation();
         if (e.cancelable) e.preventDefault();
         startAt(e.pointerId, e.clientX, e.clientY);
@@ -409,17 +434,23 @@ export function MobileControls({
 
     if (SUPPORTS_POINTER) {
       const onDown = (e: PointerEvent) => {
-        if (joyIdRef.current !== null || e.pointerId === boostIdRef.current) return;
+        const now = performance.now();
+        if (e.pointerId === boostIdRef.current) return;
+        if (joyIdRef.current !== null && now - lastJoyEventMsRef.current < 1600) return;
         if (e.pointerType === 'mouse' && e.button !== 0) return;
+        if (isHudInteractiveTarget(e.target)) return;
         e.stopPropagation();
         if (e.cancelable) e.preventDefault();
+        soundEngine.unlock();
         joyIdRef.current = e.pointerId;
+        lastJoyEventMsRef.current = now;
         smoothVecRef.current.init = false;
         cacheRingCenter();
         updateFromClient(e.clientX, e.clientY);
       };
       const onMove = (e: PointerEvent) => {
         if (e.pointerId !== joyIdRef.current) return;
+        lastJoyEventMsRef.current = performance.now();
         if (e.cancelable) e.preventDefault();
         updateFromClient(e.clientX, e.clientY);
       };
@@ -493,8 +524,12 @@ export function MobileControls({
     if (targets.length === 0) return;
 
     const press = (id: number) => {
-      if (boostIdRef.current !== null || id === joyIdRef.current) return false;
+      const now = performance.now();
+      if (id === joyIdRef.current) return false;
+      if (boostIdRef.current !== null && now - lastBoostEventMsRef.current < 3500) return false;
+      soundEngine.unlock();
       boostIdRef.current = id;
+      lastBoostEventMsRef.current = now;
       setBoostVisual(true);
       propsRef.current.onBoostChange(true);
       return true;
@@ -565,8 +600,8 @@ export function MobileControls({
             className="pointer-events-auto touch-none select-none absolute top-0 bottom-0 z-0"
             style={
               leftHanded
-                ? { right: 0, width: controlPreset === 'tap' ? '54%' : '65%' }
-                : { left: 0, width: controlPreset === 'tap' ? '54%' : '65%' }
+                ? { right: 0, width: controlPreset === 'tap' ? '50%' : '56%' }
+                : { left: 0, width: controlPreset === 'tap' ? '50%' : '56%' }
             }
           />
           {controlPreset === 'tap' && (
@@ -574,7 +609,7 @@ export function MobileControls({
               ref={tapBoostZoneRef}
               aria-label="Tap side to boost"
               className="pointer-events-auto touch-none select-none absolute top-0 bottom-0 z-0"
-              style={leftHanded ? { left: 0, width: '46%' } : { right: 0, width: '46%' }}
+              style={leftHanded ? { left: 0, width: '50%' } : { right: 0, width: '50%' }}
             />
           )}
           <div

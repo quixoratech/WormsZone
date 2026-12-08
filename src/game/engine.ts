@@ -319,6 +319,8 @@ export class WormsGameEngine {
   private keyBoost = false;
   private pointerBoost = false;
   private touchBoost = false;
+  private canvasTouchBoost = false;
+  private followTouchId: number | null = null;
   private lastTouchTapMs = 0;
   private lastTouchInputMs = 0;
   private doubleTapBoostActive = false;
@@ -782,6 +784,7 @@ export class WormsGameEngine {
     this.spawnPopup(head.x, head.y - 16, 'DASH!', '#45e6ff', 1.15);
     soundEngine.playPotion();
     haptics.boostStart();
+    this.pushHudSnapshot();
     return true;
   }
 
@@ -808,11 +811,19 @@ export class WormsGameEngine {
 
   activateQuickPotion(type: 'magnet' | 'speed' | 'zoom'): void {
     if (!this.player || !this.player.alive || this.paused) return;
-    if (this.save.inventory[type] <= 0) return;
+    if (this.save.inventory[type] <= 0) {
+      const head = this.player.segments[0];
+      if (head) {
+        this.spawnPopup(head.x, head.y - 18, `NO ${type.toUpperCase()}!`, '#ffd166', 0.92);
+      }
+      soundEngine.playClick();
+      return;
+    }
     this.grantPotion(this.player, type);
     this.callbacks.onConsumeQuickPotion(type);
     soundEngine.playPotion();
     haptics.pickup();
+    this.pushHudSnapshot();
   }
 
   exportReplay(): ReplayRecording | null {
@@ -2109,9 +2120,10 @@ export class WormsGameEngine {
       this.camY += (head.y - this.camY) * followLerp;
 
       const baseZoom = clamp(1.06 - (this.player.radius - 11.5) * 0.015, 0.54, 1.06);
-      const mobileScale = Math.min(this.viewW, this.viewH) < 520 ? 0.84 : 1;
+      // Continuous aspect-ratio-aware FOV fit so 16:9, 19.5:9, 20:9, and 21:9 phones see a balanced arena
+      const fitScale = clamp(Math.min(this.viewW / 960, this.viewH / 520), 0.64, 1.04);
       const potionZoom = this.player.buffs.zoom ? 0.7 : 1;
-      const targetZoom = baseZoom * mobileScale * potionZoom;
+      const targetZoom = baseZoom * fitScale * potionZoom;
       this.camZoom += (targetZoom - this.camZoom) * (1 - Math.exp(-4.2 * dt));
     }
 
@@ -2273,13 +2285,17 @@ export class WormsGameEngine {
     }
 
     const wantsBoost =
-      this.keyBoost || this.pointerBoost || this.touchBoost || this.doubleTapBoostActive;
+      this.keyBoost ||
+      this.pointerBoost ||
+      this.touchBoost ||
+      this.canvasTouchBoost ||
+      this.doubleTapBoostActive;
     const canEngageBoost = wantsBoost && (Boolean(this.player.buffs.speed) || this.player.mass > 12);
     if (canEngageBoost && !this.wasPlayerBoosting) {
       haptics.boostStart();
     }
     this.wasPlayerBoosting = canEngageBoost;
-    this.player.boosting = wantsBoost;
+    this.player.boosting = canEngageBoost;
   }
 
   private emitWormTrail(worm: WormEntity, activeBoost: boolean, dt: number): void {
@@ -4186,6 +4202,8 @@ export class WormsGameEngine {
     this.keyBoost = false;
     this.pointerBoost = false;
     this.touchBoost = false;
+    this.canvasTouchBoost = false;
+    this.followTouchId = null;
     this.doubleTapBoostActive = false;
     this.joystickAngle = null;
     this.joystickX = 0;
@@ -4200,20 +4218,20 @@ export class WormsGameEngine {
     if (e.cancelable) e.preventDefault();
     soundEngine.unlock();
     const now = this.lastTouchInputMs;
-    if (now - this.lastTouchTapMs < 290) {
-      this.doubleTapBoostActive = true;
-    }
-    this.lastTouchTapMs = now;
-
-    const t = e.touches[0];
-    if (t) {
+    if (this.followTouchId === null && e.changedTouches.length > 0) {
+      if (now - this.lastTouchTapMs < 290) {
+        this.doubleTapBoostActive = true;
+      }
+      this.lastTouchTapMs = now;
+      const t = e.changedTouches[0];
+      this.followTouchId = t.identifier;
       const pt = this.mapClientToStage(t.clientX, t.clientY);
       this.pointerActive = true;
       this.pointerScreenX = pt.x;
       this.pointerScreenY = pt.y;
     }
-    if (e.touches.length >= 2) {
-      this.touchBoost = true;
+    if (e.targetTouches.length >= 2) {
+      this.canvasTouchBoost = true;
     }
   };
 
@@ -4222,28 +4240,41 @@ export class WormsGameEngine {
     if (preset === 'joystick' || preset === 'floating' || preset === 'tap') return;
     if (e.cancelable) e.preventDefault();
     this.lastTouchInputMs = performance.now();
-    const t = e.touches[0];
-    if (t) {
-      const pt = this.mapClientToStage(t.clientX, t.clientY);
-      this.pointerActive = true;
-      this.pointerScreenX = pt.x;
-      this.pointerScreenY = pt.y;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (this.followTouchId === null || t.identifier === this.followTouchId) {
+        this.followTouchId = t.identifier;
+        const pt = this.mapClientToStage(t.clientX, t.clientY);
+        this.pointerActive = true;
+        this.pointerScreenX = pt.x;
+        this.pointerScreenY = pt.y;
+        break;
+      }
     }
   };
 
   private handleCanvasTouchEnd = (e: TouchEvent): void => {
     const preset = this.save.settings.controlPreset;
     if (preset === 'joystick' || preset === 'floating' || preset === 'tap') return;
-    if (e.touches.length === 0) {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === this.followTouchId) {
+        this.followTouchId = e.targetTouches.length > 0 ? e.targetTouches[0].identifier : null;
+        break;
+      }
+    }
+    if (e.targetTouches.length === 0) {
+      this.followTouchId = null;
       this.doubleTapBoostActive = false;
-      this.touchBoost = false;
-    } else if (e.touches.length < 2) {
-      this.touchBoost = false;
+      this.canvasTouchBoost = false;
+    } else if (e.targetTouches.length < 2) {
+      this.canvasTouchBoost = false;
     }
   };
 
   private bindEvents(): void {
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleResize);
+    window.visualViewport?.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleBlur);
@@ -4258,6 +4289,8 @@ export class WormsGameEngine {
 
   private unbindEvents(): void {
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleResize);
+    window.visualViewport?.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleBlur);
